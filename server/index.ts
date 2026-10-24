@@ -1,16 +1,49 @@
-import { defineShard, type ShardContext } from '@geode/shard-sdk/server';
-import { HarnessStatusCache, handleRoute, type Store } from './routes';
+import { defineShard, routeText, type ShardContext } from '@geode/shard-sdk/server';
+import { codeContext } from './context';
+import { DelegationService } from './delegation-service';
+import { CodeError } from './errors';
+import { CHAT_MARK_LABEL, CODING_PROMPT, CODING_PROMPT_ID, CODING_PROMPT_LABEL } from './prompt';
+import { HarnessStatusCache, handleRoute } from './routes';
+import { stateKV } from './store';
+import { codeTools } from './tools';
 
-// Wave 1: settings and harness-status routes. Mark-scoped prompt/tools, delegation jobs, the
-// git-status note and the composer/widgets are wired once the chat-mark and jobs seams land.
 let context: ShardContext;
+const kv = stateKV(() => context.state);
 const harnesses = new HarnessStatusCache();
-const store: Store = {
-  get: (key, signal) => context.state.get(key, signal),
-  set: (key, value, signal) => context.state.set(key, value, signal),
-};
+const delegations = new DelegationService(kv, { emit: (name, data) => { void context?.ui.emit(name, data).catch(() => {}); } });
+
+/** A visible chat's working folder. Owner routes never take a path from the client. */
+async function chatFolder(chatId: string, signal?: AbortSignal): Promise<string> {
+  let chat;
+  try { chat = (await context.chats.get(chatId, { limit: 1, text: true }, signal)).chat; }
+  catch { throw new CodeError('unknown_chat', 'That chat is not available.', 404); }
+  if (chat.hidden || chat.checkChat || !chat.folder) throw new CodeError('unknown_chat', 'That chat is not available.', 404);
+  return chat.folder;
+}
 
 export default defineShard({
-  start(value) { context = value; },
-  routes: (input, signal) => handleRoute(input, store, harnesses, signal),
+  chatMark: { label: CHAT_MARK_LABEL },
+  systemPrompt: [{ id: CODING_PROMPT_ID, label: CODING_PROMPT_LABEL, text: CODING_PROMPT, scope: 'marked' }],
+  tools: codeTools(() => ({ kv, delegations, harnesses })),
+
+  async start(value) {
+    context = value;
+    await delegations.recover();
+  },
+
+  // Per-turn facts for code chats only: harness availability, git status and this chat's delegations.
+  context: (input, signal, ctx) => codeContext(input, { kv, harnesses, delegations, shardId: ctx.shard.id }, signal),
+
+  // Chat Stop and deletion stop that chat's delegations (WAVE 2B: jobs take this over).
+  async lifecycle(event) {
+    if (event.type === 'stop' || event.type === 'chat.deleted') delegations.stopChat(event.chat.id);
+  },
+
+  routes: (input, signal, ctx) => handleRoute({
+    method: input.method,
+    path: input.path,
+    body: () => { try { return input.body ? routeText(input) : ''; } catch { throw new CodeError('invalid_body', 'Send a JSON object.'); } },
+  }, { kv, harnesses, delegations, shardId: ctx.shard.id, label: CHAT_MARK_LABEL, chatFolder, emit: (name, data) => { void ctx.ui.emit(name, data ?? null).catch(() => {}); } }, signal),
+
+  async shutdown() { await delegations.stopAll(); },
 });

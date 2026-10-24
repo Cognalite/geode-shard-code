@@ -1,11 +1,13 @@
-// Drafts for wave 2: the code-chat prompt (D5) and the per-turn harness and git-status notes.
-// The prompt text is static so it can be a mark-scoped `systemPrompt` fragment without changing a
-// chat's fixed prefix; facts that change (harness availability, git state) go in per-turn notes.
+// The code-chat prompt (D5) and the per-turn harness, git-status and delegation notes.
+// The prompt text is static: it is a mark-scoped `systemPrompt` fragment, so it never changes a
+// chat's fixed prefix. Facts that change (harness availability, git state) go in per-turn notes.
 import type { GitStatus } from './git/service';
 import type { RunningDelegation } from './delegations';
+import type { DelegationRecord } from './delegation-service';
 import { HARNESS_IDS, HARNESS_NAMES, type Detection, type HarnessId } from './harness/types';
 import { chooseHarness, type CodeSettings } from './settings';
 
+export const CHAT_MARK_LABEL = 'Code';
 export const CODING_PROMPT_ID = 'code-mode';
 export const CODING_PROMPT_LABEL = 'Code Mode';
 
@@ -20,11 +22,11 @@ Working rules:
 
 Delegation:
 - You decide what to delegate. Answer questions and make quick, local edits yourself.
-- Hand substantial changes (multi-file features, refactors, longer debugging) to the default harness. Give it a complete brief: the goal, the relevant files, constraints and how to verify.
+- Hand substantial changes (multi-file features, refactors, longer debugging) to the default harness with the delegate tool. Give it a complete brief: the goal, the relevant files, constraints and how to verify.
 - If the owner names a harness ("use Codex for this"), use that one.
 - A follow-up to the same harness in this chat continues its session: say what changed since the last delegation.
 - One delegation runs per folder at a time. For parallel work, start the next one in its own worktree.
-- Delegations run in the background. When a result arrives, review it (read the diff, run the checks) before you report, and say which harness made the changes.
+- Delegations run in the background; follow them with delegation_status. When one finishes, review its result (read the diff, run the checks) before you report, and say which harness made the changes.
 - The harness acts under its own permission rules once started. When no harness is available, do the work yourself.`;
 
 const describe = (detection: Detection | undefined, id: HarnessId) => {
@@ -62,5 +64,16 @@ export function gitStatusNote(current: GitStatus | null, running: RunningDelegat
     if (files > MAX_NOTE_FILES) lines.push(`- …and ${files - MAX_NOTE_FILES} more`);
   }
   for (const delegation of running) lines.push(`Running delegation: "${delegation.title}" (${HARNESS_NAMES[delegation.harness]}) in ${delegation.folder}.`);
+  return lines.join('\n');
+}
+
+/** Per-turn note: this chat's running delegations and settled ones whose result the model has not read. */
+export function delegationsNote(records: DelegationRecord[]): string {
+  const running = records.filter(record => record.status === 'running');
+  const unread = records.filter(record => record.status !== 'running' && !record.seen).slice(0, 5);
+  if (!running.length && !unread.length) return '';
+  const lines: string[] = [];
+  for (const record of running) lines.push(`Running: ${record.id} "${record.title}" (${HARNESS_NAMES[record.harness]}) in ${record.folder} — ${record.progress ?? 'starting'}`);
+  for (const record of unread) lines.push(`Finished, not reviewed yet: ${record.id} "${record.title}" (${HARNESS_NAMES[record.harness]}): ${record.status}. Read it with delegation_status.`);
   return lines.join('\n');
 }
