@@ -199,6 +199,7 @@ describe('prompt and note drafts (D5)', () => {
     expect(CODING_PROMPT).toContain('delegate every substantial change');
     // Shard tools are namespaced `shard_<id>__<tool>` by core; this Shard's id is `code`.
     expect(CODING_PROMPT).toContain('`shard_code__delegate` through call_tool');
+    expect(CODING_PROMPT).toContain('instead of calling wait or polling');
     expect(CODING_PROMPT).toContain('If the owner names a harness');
     expect(CODING_PROMPT).toContain('When no harness is available, do the work yourself');
     expect(CODING_PROMPT).not.toMatch(/\$\{|undefined/);
