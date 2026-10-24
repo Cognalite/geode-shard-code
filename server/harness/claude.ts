@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { scrubEnv } from './env';
 import { capture, isObject, num, resolveBinary, str, streamJsonl } from './run';
 import { RunState, refused, settle } from './state';
-import { EFFORTS, PERMISSION_PROFILES, type DetectOptions, type Detection, type HarnessAdapter, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
+import { EFFORTS, PERMISSION_PROFILES, type DetectOptions, type Detection, type FileKind, type HarnessAdapter, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
 
 const NAME = 'Claude Code';
 const WRITE_TOOLS: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
@@ -75,6 +75,7 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
   const state = new RunState('claude', options);
   const sessionId = options.resume ?? randomUUID();
   state.session(sessionId);
+  const pendingWrites = new Map<string, { path: string; kind?: FileKind }>();
   let initSeen = false;
   let decided: { status: RunStatus; error?: RunError } | undefined;
   let limit: RunError | undefined;
@@ -130,10 +131,20 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
             const input = isObject(block.input) ? block.input : {};
             const field = WRITE_TOOLS[str(block.name)!];
             const target = field ? str(input[field]) : undefined;
-            if (target) state.file(target, block.name === 'Write' ? undefined : 'modify');
+            if (target && str(block.id)) pendingWrites.set(str(block.id)!, { path: target, kind: block.name === 'Write' ? undefined : 'modify' });
             const detail = target ?? str(input.command) ?? str(input.pattern) ?? str(input.description) ?? str(input.file_path) ?? '';
             state.progress(`${block.name}${detail ? `: ${detail}` : ''}`);
           }
+        }
+        return;
+      }
+      if (type === 'user' && isObject(event.message) && Array.isArray(event.message.content)) {
+        for (const block of event.message.content) {
+          if (!isObject(block) || block.type !== 'tool_result' || !str(block.tool_use_id)) continue;
+          const id = str(block.tool_use_id)!;
+          const write = pendingWrites.get(id);
+          pendingWrites.delete(id);
+          if (write && block.is_error !== true) state.file(write.path, write.kind);
         }
         return;
       }

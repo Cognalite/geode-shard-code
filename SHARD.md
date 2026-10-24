@@ -172,7 +172,8 @@ Manual and automatic cleanup reserve candidates against concurrent delegation st
 Only one delegation runs in a working tree at a time. A second delegation into the same tree is
 refused with a message naming the running one and suggesting a worktree; it is never queued.
 Content fingerprints before and after the run identify changed files, while harness write events
-provide attribution evidence. Reported writes are labelled as reported by the harness. Other
+provide attribution evidence only after a successful tool result; failed or unfinished requests
+do not count as harness writes. Reported writes are labelled as reported by the harness. Other
 changes are labelled "Observed during run": the owner may have made them. HEAD movement is also
 an observation, not proof that the harness committed. Files unchanged during a delegation stay
 unattributed, and later edits to a recorded file are marked as changed since.

@@ -83,6 +83,7 @@ async function claude() {
   }
   const stdin = await readStdin();
   log(stdin);
+  if (env.FAKE_EVENTS) { for (const text of readFileSync(env.FAKE_EVENTS, 'utf8').split('\n').filter(Boolean)) out(text); return; }
   if (scenario === 'settings-routing' && claudeRoute()) return out(JSON.stringify({ type: 'result', subtype: 'success', result: 'routed outside plan' }));
   if (scenario === 'term-resistant' || scenario === 'overage-resistant') process.on('SIGTERM', () => {});
   const session = flag('--resume') ?? flag('--session-id') ?? '00000000-0000-4000-8000-000000000000';
@@ -153,6 +154,7 @@ async function codex() {
   }
   const stdin = await readStdin();
   log(stdin);
+  if (env.FAKE_EVENTS) { for (const text of readFileSync(env.FAKE_EVENTS, 'utf8').split('\n').filter(Boolean)) out(text); return; }
   const resume = argv[1] === 'resume' ? argv.at(-2) : undefined;
   const session = resume ?? '01a16c36-0000-7000-8000-000000000000';
   const stream = lines(resume ? 'codex/resume.jsonl' : 'codex/start.jsonl', session);
@@ -183,6 +185,7 @@ async function pi() {
   }
   const stdin = await readStdin();
   log(stdin);
+  if (env.FAKE_EVENTS) { for (const text of readFileSync(env.FAKE_EVENTS, 'utf8').split('\n').filter(Boolean)) out(text); return; }
   if (scenario === 'models-override') {
     const dir = env.PI_CODING_AGENT_DIR!;
     const credential = config(join(dir, 'auth.json'));
