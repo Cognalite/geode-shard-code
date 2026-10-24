@@ -192,17 +192,23 @@ export async function push(folder: string, options: Signal & { remote?: string }
   if (!current.branch) throw new GitError('detached_head', 'Switch to a branch before pushing.');
   if (!current.head) throw new GitError('nothing_to_push', 'Commit before pushing.');
   const args = ['push', '--porcelain'];
-  let remote: string, upstream: string;
+  let remote: string, upstream: string, destination: string;
   if (current.upstream && !options.remote) {
-    remote = current.upstream.split('/')[0]!;
+    // Resolve the configured remote and ref instead of parsing their display name.
+    const tracking = (await git(current.root, ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', `refs/heads/${current.branch}`], options)).trim().split('\0');
+    remote = tracking[0]!;
+    destination = tracking[1]!;
     upstream = current.upstream;
   } else {
     const remotes = (await git(current.root, ['remote'], options)).split('\n').filter(Boolean);
     remote = options.remote ?? (remotes.length === 1 ? remotes[0]! : remotes.includes('origin') ? 'origin' : '');
     if (!remote || !remotes.includes(remote)) throw new GitError('no_remote', remotes.length ? `Choose a remote: ${remotes.join(', ')}.` : 'This repository has no remote to push to.');
-    args.push('--set-upstream', remote, current.branch);
+    args.push('--set-upstream');
+    destination = `refs/heads/${current.branch}`;
     upstream = `${remote}/${current.branch}`;
   }
+  // An explicit refspec prevents push.default/remote push configuration publishing other branches.
+  args.push(remote, `refs/heads/${current.branch}:${destination}`);
   const result = await runGit(current.root, args, { ...options, timeoutMs: 180_000 });
   if (result.code !== 0) throw failure(args, result, /rejected|non-fast-forward|fetch first/i.test(result.stdout + result.stderr) ? 'push_rejected' : 'git_failed');
   return { branch: current.branch, remote, upstream };

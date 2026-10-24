@@ -1,5 +1,5 @@
 // Delegation attribution (D4): snapshot the working tree before and after a delegation and
-// combine the difference with the files the harness reported, so each change names its delegation.
+// distinguish reported writes from changes merely observed during the run.
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { git, runGit, type GitOptions } from './exec';
 import { status } from './service';
@@ -34,8 +34,10 @@ export async function snapshot(folder: string, options: Signal = {}): Promise<Sn
 
 export type AttributedFile = {
   path: string;
-  /** `harness`: reported by the harness and changed; `git`: changed but not reported (for example by a shell command). */
+  /** `both`: reported by the harness and changed; `git`: changed but not reported. */
   source: 'both' | 'git';
+  /** Only reported writes have harness evidence; observed changes may have been made by the owner. */
+  confidence: 'reported' | 'observed';
   /** Fingerprint after the delegation; `clean` when the delegation committed or reverted it. */
   fingerprint: string;
 };
@@ -64,7 +66,7 @@ export async function attribute(input: { id: string; harness: string; cwd: strin
   for (const path of new Set([...Object.keys(before.files), ...Object.keys(after.files)])) {
     if (before.files[path] !== after.files[path]) changed.add(path);
   }
-  // Commits the harness made move HEAD; their files belong to this delegation too.
+  // HEAD movement also exposes committed changes, but does not prove who made them.
   if (after.head && after.head !== before.head) {
     const range = before.head ? [before.head, after.head] : [after.head];
     const committed = before.head
@@ -73,14 +75,19 @@ export async function attribute(input: { id: string; harness: string; cwd: strin
     for (const path of committed.split('\0')) if (path) changed.add(path);
   }
   const reported = new Set(input.reported.map(path => toRepoPath(after.root, input.cwd, path)).filter((path): path is string => !!path));
-  const files = [...changed].sort().map(path => ({ path, source: reported.has(path) ? 'both' as const : 'git' as const, fingerprint: after.files[path] ?? 'clean' }));
+  const files = [...changed].sort().map(path => ({
+    path, source: reported.has(path) ? 'both' as const : 'git' as const,
+    confidence: reported.has(path) ? 'reported' as const : 'observed' as const,
+    fingerprint: after.files[path] ?? 'clean',
+  }));
   return { id: input.id, harness: input.harness, root: after.root, head: { before: before.head, after: after.head }, files, unchanged: [...reported].filter(path => !changed.has(path)).sort() };
 }
 
-export type CurrentAttribution = { delegationId: string; harness: string; source: AttributedFile['source']; changedSince: boolean };
+export type CurrentAttribution = { delegationId: string; harness: string; source: AttributedFile['source']; confidence: AttributedFile['confidence']; changedSince: boolean };
 
 /**
- * For the diff widget: which delegation last changed each currently changed file.
+ * For the diff widget: which delegation last reported or observed each currently changed file.
+ * An observed entry identifies the run's observation window, never the file's author.
  * `changedSince` is true when the file has changed again after that delegation finished.
  */
 export function attributeCurrent(now: Snapshot, ledger: DelegationChanges[]): Record<string, CurrentAttribution | null> {
@@ -91,7 +98,12 @@ export function attributeCurrent(now: Snapshot, ledger: DelegationChanges[]): Re
       const entry = ledger[index]!;
       if (entry.root !== now.root) continue;
       const file = entry.files.find(item => item.path === path);
-      if (file) found = { delegationId: entry.id, harness: entry.harness, source: file.source, changedSince: file.fingerprint !== now.files[path] };
+      if (file) found = {
+        delegationId: entry.id, harness: entry.harness, source: file.source,
+        // Persisted ledgers from before confidence was explicit still contain the evidence source.
+        confidence: file.confidence ?? (file.source === 'both' ? 'reported' : 'observed'),
+        changedSince: file.fingerprint !== now.files[path],
+      };
     }
     out[path] = found;
   }

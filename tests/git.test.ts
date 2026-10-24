@@ -1,12 +1,13 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { attribute, attributeCurrent, snapshot } from '../server/git/attribution';
-import { GitError } from '../server/git/exec';
+import { GitError, runGit } from '../server/git/exec';
+import { groupAlive } from '../server/platform/process-tree';
 import { branches, commit, createBranch, diff, push, repositoryRoot, status, switchBranch } from '../server/git/service';
 import { cleanupWorktrees, createWorktree, worktreePath, worktrees, worktreeSlug } from '../server/git/worktrees';
 import { FolderBusyError, FolderLocks } from '../server/delegations';
-import { cleanupTemps, git, repo, tempDir } from './helpers';
+import { alive, cleanupTemps, git, repo, tempDir, waitFor } from './helpers';
 
 afterAll(cleanupTemps);
 const code = async (promise: Promise<unknown>) => { try { await promise; return 'resolved'; } catch (error) { return (error as GitError).code; } };
@@ -71,6 +72,49 @@ describe('status and diff', () => {
 });
 
 describe('branches, commit and push', () => {
+  test('push ignores matching defaults and push remotes and updates only the current upstream branch', async () => {
+    const remote = tempDir(), unintended = tempDir(), dir = repo();
+    git(remote, 'init', '-q', '--bare', '-b', 'main');
+    git(unintended, 'init', '-q', '--bare', '-b', 'main');
+    git(dir, 'remote', 'add', 'origin', remote);
+    git(dir, 'remote', 'add', 'unintended', unintended);
+    git(dir, 'push', '-q', '-u', 'origin', 'main');
+    git(dir, 'switch', '-q', '-c', 'other');
+    git(dir, 'push', '-q', '-u', 'origin', 'other');
+    git(dir, 'push', '-q', 'unintended', 'main', 'other');
+    const otherBefore = git(remote, 'rev-parse', 'other').trim();
+    writeFileSync(join(dir, 'other.txt'), 'keep local\n');
+    await commit(dir, 'unpublished other branch');
+    git(dir, 'switch', '-q', 'main');
+    writeFileSync(join(dir, 'README.md'), 'publish current branch\n');
+    const current = await commit(dir, 'intended push');
+    git(dir, 'config', 'push.default', 'matching');
+    // First cover matching on the correct remote, then a pushRemote override.
+    expect(await push(dir)).toEqual({ branch: 'main', remote: 'origin', upstream: 'origin/main' });
+    expect(git(remote, 'rev-parse', 'main').trim()).toBe(current.sha);
+    expect(git(remote, 'rev-parse', 'other').trim()).toBe(otherBefore);
+    git(dir, 'config', 'branch.main.pushRemote', 'unintended');
+    writeFileSync(join(dir, 'README.md'), 'another current branch change\n');
+    const next = await commit(dir, 'still push upstream');
+    await push(dir);
+    expect(git(remote, 'rev-parse', 'main').trim()).toBe(next.sha);
+    expect(git(unintended, 'rev-parse', 'main').trim()).not.toBe(next.sha);
+    expect(git(unintended, 'rev-parse', 'other').trim()).toBe(otherBefore);
+  });
+
+  test('push resolves remote names containing slashes and an upstream with a different branch name', async () => {
+    const remote = tempDir(), dir = repo();
+    git(remote, 'init', '-q', '--bare', '-b', 'main');
+    git(dir, 'remote', 'add', 'team/origin', remote);
+    git(dir, 'push', '-q', '-u', 'team/origin', 'refs/heads/main:refs/heads/published');
+    git(dir, 'config', 'push.default', 'simple');
+    writeFileSync(join(dir, 'README.md'), 'update published\n');
+    const current = await commit(dir, 'update upstream');
+    expect(await push(dir)).toEqual({ branch: 'main', remote: 'team/origin', upstream: 'team/origin/published' });
+    expect(git(remote, 'rev-parse', 'published').trim()).toBe(current.sha);
+    expect(git(remote, 'for-each-ref', '--format=%(refname)', 'refs/heads').trim()).toBe('refs/heads/published');
+  });
+
   test('create and switch branches; invalid and unknown names are refused', async () => {
     const dir = repo();
     expect((await createBranch(dir, 'geode/feature')).branch).toBe('geode/feature');
@@ -167,6 +211,16 @@ describe('worktrees', () => {
 });
 
 describe('delegation attribution', () => {
+  test('owner-only edits during a delegation are observations, not reported harness writes', async () => {
+    const dir = repo({ 'owner.txt': 'before\n' });
+    const before = await snapshot(dir);
+    writeFileSync(join(dir, 'owner.txt'), 'owner edit during the run\n');
+    const after = await snapshot(dir);
+    const changes = await attribute({ id: 'observing', harness: 'claude', cwd: dir, before, after, reported: [] });
+    expect(changes.files).toEqual([{ path: 'owner.txt', source: 'git', confidence: 'observed', fingerprint: after.files['owner.txt']! }]);
+    expect(attributeCurrent(after, [changes])['owner.txt']).toMatchObject({ delegationId: 'observing', confidence: 'observed', changedSince: false });
+  });
+
   test('changes made during a delegation are attributed to it, combining git state and harness reports', async () => {
     const dir = repo({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' });
     writeFileSync(join(dir, 'b.txt'), 'owner edit before\n');
@@ -177,28 +231,28 @@ describe('delegation attribution', () => {
     const after = await snapshot(dir);
     const changes = await attribute({ id: 'd1', harness: 'claude', cwd: dir, before, after, reported: ['a.txt', join(dir, 'c.txt'), '/elsewhere/x.txt'] });
     expect(changes.files).toEqual([
-      { path: 'a.txt', source: 'both', fingerprint: after.files['a.txt']! },
-      { path: 'made-by-shell.txt', source: 'git', fingerprint: after.files['made-by-shell.txt']! },
+      { path: 'a.txt', source: 'both', confidence: 'reported', fingerprint: after.files['a.txt']! },
+      { path: 'made-by-shell.txt', source: 'git', confidence: 'observed', fingerprint: after.files['made-by-shell.txt']! },
     ]);
     expect(changes.unchanged).toEqual(['c.txt']);
     // The owner's earlier edit to b.txt stays unattributed; a later edit marks a.txt as changed since.
     writeFileSync(join(dir, 'a.txt'), 'owner tweak after\n');
     const now = await snapshot(dir);
     expect(attributeCurrent(now, [changes])).toEqual({
-      'a.txt': { delegationId: 'd1', harness: 'claude', source: 'both', changedSince: true },
+      'a.txt': { delegationId: 'd1', harness: 'claude', source: 'both', confidence: 'reported', changedSince: true },
       'b.txt': null,
-      'made-by-shell.txt': { delegationId: 'd1', harness: 'claude', source: 'git', changedSince: false },
+      'made-by-shell.txt': { delegationId: 'd1', harness: 'claude', source: 'git', confidence: 'observed', changedSince: false },
     });
   });
 
-  test('commits made by the harness are attributed through HEAD movement', async () => {
+  test('unreported commits are preserved as observations through HEAD movement', async () => {
     const dir = repo();
     const before = await snapshot(dir);
     writeFileSync(join(dir, 'feature.ts'), 'export {};\n');
     git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'harness commit');
     const after = await snapshot(dir);
     const changes = await attribute({ id: 'd2', harness: 'codex', cwd: join(dir), before, after, reported: [] });
-    expect(changes.files).toEqual([{ path: 'feature.ts', source: 'git', fingerprint: 'clean' }]);
+    expect(changes.files).toEqual([{ path: 'feature.ts', source: 'git', confidence: 'observed', fingerprint: 'clean' }]);
     expect(changes.head.after).not.toBe(changes.head.before);
   });
 
@@ -212,7 +266,56 @@ describe('delegation attribution', () => {
     const s2 = await snapshot(dir);
     const second = await attribute({ id: 'second', harness: 'pi', cwd: dir, before: s1, after: s2, reported: ['x.txt'] });
     expect(attributeCurrent(s2, [first, second])['x.txt']).toMatchObject({ delegationId: 'second', changedSince: false });
+    const observed = await attribute({ id: 'observing', harness: 'pi', cwd: dir, before: s1, after: s2, reported: [] });
+    expect(attributeCurrent(s2, [first, observed])['x.txt']).toMatchObject({ delegationId: 'observing', confidence: 'observed' });
   });
+
+  test('old ledgers infer confidence from evidence rather than treating all changes as authored', async () => {
+    const now = { root: '/repo', head: null, files: { 'reported.txt': 'a', 'observed.txt': 'b' } };
+    const ledger = [{ id: 'old', harness: 'codex', root: now.root, head: { before: null, after: null }, unchanged: [], files: [
+      { path: 'reported.txt', source: 'both', fingerprint: 'a' },
+      { path: 'observed.txt', source: 'git', fingerprint: 'b' },
+    ] }] as Parameters<typeof attributeCurrent>[1];
+    const current = attributeCurrent(now, ledger);
+    expect(current['reported.txt']).toMatchObject({ confidence: 'reported' });
+    expect(current['observed.txt']).toMatchObject({ confidence: 'observed' });
+  });
+});
+
+describe('git process trees', () => {
+  for (const mode of ['cancel', 'timeout'] as const) {
+    test(`git ${mode} stops hooks and their descendants`, async () => {
+      const dir = repo(), pidfile = join(tempDir(), 'pids.json');
+      const hook = join(dir, '.git/hooks/pre-commit');
+      writeFileSync(hook, `#!${process.execPath}\nimport { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+child.once('spawn', () => writeFileSync(${JSON.stringify(pidfile)}, JSON.stringify({ root: process.ppid, hook: process.pid, child: child.pid })));
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+      const controller = new AbortController();
+      const pending = runGit(dir, ['commit', '--allow-empty', '-m', 'blocked by hook'], {
+        signal: controller.signal, timeoutMs: mode === 'timeout' ? 500 : 10_000,
+      }).then(result => result, error => error as GitError);
+      let pids: { root: number; hook: number; child: number } | undefined;
+      try {
+        pids = JSON.parse(await waitFor(() => existsSync(pidfile) && readFileSync(pidfile, 'utf8')));
+        expect(alive(pids!.child)).toBe(true);
+        if (mode === 'cancel') controller.abort();
+        else await Bun.sleep(550);
+        await waitFor(() => !alive(pids!.hook) && !alive(pids!.child), 1000);
+        expect(groupAlive(pids!.root)).toBe(false);
+        const result = await pending;
+        if (mode === 'cancel') expect(result).toMatchObject({ code: 'cancelled' });
+        else { expect(result).not.toBeInstanceOf(GitError); expect(result.code).not.toBe(0); }
+      } finally {
+        // Also clean up the deliberately exposed leak when this regression runs before the fix.
+        controller.abort();
+        for (const pid of [pids?.hook, pids?.child]) if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+        await pending;
+      }
+    });
+  }
 });
 
 describe('same-folder collisions (O6)', () => {

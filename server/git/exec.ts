@@ -1,4 +1,5 @@
 // Ordinary owner `git` processes with bounded output, cancellation and no prompts.
+import { spawnTree } from '../platform/process-tree';
 
 export class GitError extends Error {
   constructor(readonly code: string, message: string, readonly stderr = '') { super(message); }
@@ -28,38 +29,51 @@ const baseEnv = (extra: Record<string, string | undefined> = {}) => {
 
 export async function runGit(cwd: string, args: string[], options: GitOptions = {}): Promise<GitResult> {
   if (options.signal?.aborted) throw new GitError('cancelled', 'The git operation was cancelled.');
-  let child;
+  let tree;
   try {
-    child = Bun.spawn(['git', ...args], {
-      cwd, env: baseEnv(options.env), stdin: options.stdin === undefined ? 'ignore' : new TextEncoder().encode(options.stdin),
-      stdout: 'pipe', stderr: 'pipe', signal: options.signal, timeout: options.timeoutMs ?? 60_000, killSignal: 'SIGKILL', windowsHide: true,
-    });
+    tree = spawnTree('git', args, { cwd, env: baseEnv(options.env) });
   } catch (error) {
     throw new GitError('git_unavailable', `git could not start: ${error instanceof Error ? error.message : String(error)}`);
   }
+  const child = tree.child;
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  let spawnError: Error | undefined;
+  child.once('error', error => { spawnError = error; });
   const max = options.maxBytes ?? 32 * 1024 * 1024;
-  const reader = child.stdout.getReader();
-  const chunks: Uint8Array[] = [];
+  const chunks: Buffer[] = [];
   let size = 0, truncated = false;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (size + value.byteLength > max) {
-      chunks.push(value.subarray(0, max - size));
+  let stderr = '';
+  child.stdout!.on('data', (chunk: Buffer) => {
+    if (truncated) return;
+    if (size + chunk.byteLength > max) {
+      chunks.push(chunk.subarray(0, max - size));
       size = max;
       truncated = true;
-      child.kill('SIGKILL');
-      await reader.cancel().catch(() => {});
-      break;
+      void tree.stop(0);
+      return;
     }
-    chunks.push(value);
-    size += value.byteLength;
+    chunks.push(chunk);
+    size += chunk.byteLength;
+  });
+  // Drain both pipes concurrently, keeping only the stderr tail.
+  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-16_384); });
+  child.stdin!.on('error', () => {});
+  child.stdin!.end(options.stdin ?? '');
+  const stop = () => { void tree.stop(0); };
+  const timer = setTimeout(stop, options.timeoutMs ?? 60_000);
+  options.signal?.addEventListener('abort', stop, { once: true });
+  if (options.signal?.aborted) stop();
+  try {
+    const code = await tree.exited;
+    await closed;
+    if (options.signal?.aborted) throw new GitError('cancelled', 'The git operation was cancelled.');
+    if (spawnError) throw new GitError('git_unavailable', `git could not start: ${spawnError.message}`);
+    const stdout = Buffer.concat(chunks).toString('utf8');
+    return { code: truncated ? 0 : code ?? 1, stdout, stderr, truncated };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', stop);
   }
-  const stderr = (await new Response(child.stderr).text().catch(() => '')).slice(-16_384);
-  const code = await child.exited;
-  if (options.signal?.aborted) throw new GitError('cancelled', 'The git operation was cancelled.');
-  const stdout = new TextDecoder().decode(Buffer.concat(chunks));
-  return { code: truncated ? 0 : code, stdout, stderr, truncated };
 }
 
 /** Runs git and throws a GitError naming the command when it fails. */
