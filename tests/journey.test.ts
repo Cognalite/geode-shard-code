@@ -206,7 +206,7 @@ describe('delegation and git flows through the real server', () => {
       expect(calls).toHaveLength(2);
       expect(calls[1]!.args).toContain('--resume');
       expect(calls[1]!.session).toBe(calls[0]!.session);
-      expect(calls[1]!.session).toBe(completed.result?.data?.sessionId);
+      expect(completed.result?.data?.sessionId).toBe(calls[1]!.session);
       expect((await jobs(chatId)).every(item => item.status === 'completed')).toBe(true);
       await expectTreeStopped(fake);
     } finally {

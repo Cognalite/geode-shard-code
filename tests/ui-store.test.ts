@@ -196,7 +196,7 @@ describe('Code Mode job cards and attribution', () => {
     await settle();
     expect(stops).toBe(1);
     expect(text(view.value)).toContain('Stop failed. Try again.');
-    delete (record.progress as any).data.filesTouched;
+    delete (record as any).progress.data.filesTouched;
     view.render();
     expect(text(view.value)).toContain('2 files reported so far');
     view.unmount(); outer.unmount();

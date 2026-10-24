@@ -19,7 +19,6 @@ export function fakeJobs(chatId = 'chat-a') {
     async progress(id, value) {
       if (Buffer.byteLength(JSON.stringify(value.data ?? null)) > 4096) throw Error('Progress too large');
       running(id).progress = { ...value, at: Date.now() };
-      return records.get(id)!;
     },
     async complete(id, value) {
       if (Buffer.byteLength(JSON.stringify(value.data ?? null)) > 16384) throw Error('Completion too large');

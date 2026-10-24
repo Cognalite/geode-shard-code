@@ -275,7 +275,7 @@ describe('delegation attribution', () => {
     const ledger = [{ id: 'old', harness: 'codex', root: now.root, head: { before: null, after: null }, unchanged: [], files: [
       { path: 'reported.txt', source: 'both', fingerprint: 'a' },
       { path: 'observed.txt', source: 'git', fingerprint: 'b' },
-    ] }] as Parameters<typeof attributeCurrent>[1];
+    ] }] as unknown as Parameters<typeof attributeCurrent>[1];
     const current = attributeCurrent(now, ledger);
     expect(current['reported.txt']).toMatchObject({ confidence: 'reported' });
     expect(current['observed.txt']).toMatchObject({ confidence: 'observed' });

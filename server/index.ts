@@ -12,6 +12,16 @@ const kv = stateKV(() => context.state);
 const harnesses = new HarnessStatusCache();
 const log = (message: string, data?: Json) => { void context?.activity.log('warn', message, data).catch(() => {}); };
 const delegations = new DelegationService(kv, { log, emit: (name, data) => { void context?.ui.emit(name, data).catch(() => {}); } });
+let reconciliation: Promise<void> | undefined;
+// The jobs API is admitted only after start() returns. Gate every public entry on recovery.
+function reconcile(): Promise<void> {
+  return reconciliation ??= delegations.recover(context.jobs).then(() => {}).catch(error => { reconciliation = undefined; throw error; });
+}
+const tools = codeTools(() => ({ kv, delegations, harnesses, jobs: () => context.jobs, log }));
+for (const tool of Object.values(tools)) {
+  const handler = tool.handler;
+  tool.handler = async (...args) => { await reconcile(); return handler(...args); };
+}
 
 /** A visible chat's working folder. Owner routes never take a path from the client. */
 async function chatFolder(chatId: string, signal?: AbortSignal): Promise<string> {
@@ -25,12 +35,11 @@ async function chatFolder(chatId: string, signal?: AbortSignal): Promise<string>
 export default defineShard({
   chatMark: { label: CHAT_MARK_LABEL },
   systemPrompt: [{ id: CODING_PROMPT_ID, label: CODING_PROMPT_LABEL, text: CODING_PROMPT, scope: 'marked' }],
-  tools: codeTools(() => ({ kv, delegations, harnesses, jobs: () => context.jobs, log })),
+  tools,
 
-  async start(value) {
+  start(value) {
     context = value;
-    // Geode marks jobs of a stopped server interrupted; settle this Shard's ledger from them.
-    await delegations.recover(context.jobs);
+    reconciliation = undefined;
   },
 
   // Owner Stop, chat Stop, chat deletion and withdrawal: Geode settles the job, then this stops
@@ -43,13 +52,13 @@ export default defineShard({
   },
 
   // Per-turn facts for code chats only: harness availability, git status and this chat's delegations.
-  context: (input, signal, ctx) => codeContext(input, { kv, harnesses, delegations, shardId: ctx.shard.id }, signal),
+  context: async (input, signal, ctx) => { await reconcile(); return codeContext(input, { kv, harnesses, delegations, shardId: ctx.shard.id }, signal); },
 
-  routes: (input, signal, ctx) => handleRoute({
+  routes: async (input, signal, ctx) => { await reconcile(); return handleRoute({
     method: input.method,
     path: input.path,
     body: () => { try { return input.body ? routeText(input) : ''; } catch { throw new CodeError('invalid_body', 'Send a JSON object.'); } },
-  }, { kv, harnesses, delegations, shardId: ctx.shard.id, label: CHAT_MARK_LABEL, chatFolder, emit: (name, data) => { void ctx.ui.emit(name, data ?? null).catch(() => {}); } }, signal),
+  }, { kv, harnesses, delegations, shardId: ctx.shard.id, label: CHAT_MARK_LABEL, chatFolder, emit: (name, data) => { void ctx.ui.emit(name, data ?? null).catch(() => {}); } }, signal); },
 
   async shutdown() { await delegations.stopAll(); },
 });
