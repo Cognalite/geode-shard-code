@@ -449,11 +449,13 @@ describe('the Code Mode interface in WebKit', () => {
     await usage.waitFor();
     await shot(page, 'code-chat-indicators-dark', page.locator('[data-geode-keep-clear]').first());
 
-    // Changes widget: the diff by file, attributed to the delegation; Commit.
+    // The replay reports hello.txt, while FAKE_WRITE changes the parser files. They must stay observations.
     await changes.click();
     const widget = page.getByRole('group', { name: 'Changes', exact: true });
     await widget.waitFor();
-    await widget.getByRole('region', { name: 'Reported by Trim parser input' }).waitFor();
+    await widget.getByRole('region', { name: 'Observed during Trim parser input' }).waitFor();
+    await widget.getByText('Changed during this delegation; the harness did not report editing these files.').waitFor();
+    expect(await widget.getByRole('region', { name: 'Reported by Trim parser input' }).count()).toBe(0);
     await widget.getByRole('region', { name: 'Changed outside delegations' }).getByText('README.md').waitFor();
     await widget.getByRole('button', { name: /src\/parser\.ts/ }).click();
     await widget.getByLabel('Diff of src/parser.ts').getByText('+export function parse(text: string) { return text.trim() }').waitFor();
