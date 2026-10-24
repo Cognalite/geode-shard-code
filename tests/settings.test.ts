@@ -2,7 +2,9 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { detectAll, startDelegation, ADAPTERS } from '../server/harness/registry';
 import type { Detection, HarnessAdapter, HarnessId } from '../server/harness/types';
 import { CODING_PROMPT, gitStatusNote, harnessNote } from '../server/prompt';
-import { HarnessStatusCache, handleRoute, SETTINGS_PATH, type Store } from '../server/routes';
+import { HarnessStatusCache, handleRoute, SETTINGS_PATH, settingsRevision, type RouteDeps } from '../server/routes';
+import { DelegationService } from '../server/delegation-service';
+import { memoryKV } from '../server/store';
 import { chooseHarness, defaultSettings, normalizeSettings, runSettings, validateSettings } from '../server/settings';
 import { status } from '../server/git/service';
 import { cleanupTemps, fakeHarnesses, repo } from './helpers';
@@ -83,35 +85,74 @@ describe('Code settings model (D10)', () => {
 });
 
 describe('settings and harness routes', () => {
-  const memory = (): Store & { data: Map<string, unknown> } => {
-    const data = new Map<string, unknown>();
-    return { data, get: async key => data.get(key) ?? null, set: async (key, value) => { data.set(key, value); } };
+  const setup = (cache = new HarnessStatusCache(30_000, async () => all(true, false, false), async () => [])) => {
+    const kv = memoryKV(), events: unknown[] = [];
+    const deps: RouteDeps = { kv, harnesses: cache, delegations: new DelegationService(kv), shardId: 'code', label: 'Code', chatFolder: async () => { throw new Error('no chats'); }, emit: (name, data) => { events.push({ name, data }); } };
+    const call = (method: string, path: string, body?: unknown) => handleRoute({ method, path, body: () => body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body) }, deps);
+    return { kv, deps, events, call };
   };
 
-  test('GET returns defaults, PUT validates fully and stores', async () => {
-    const store = memory(), cache = new HarnessStatusCache(30_000, async () => all(true, false, false), async () => []);
-    expect(await (await handleRoute({ method: 'GET', path: SETTINGS_PATH }, store, cache)).json()).toEqual(defaultSettings());
-    const bad = await handleRoute({ method: 'PUT', path: SETTINGS_PATH, body: JSON.stringify({ ...defaultSettings(), defaultHarness: 'gemini' }) }, store, cache);
+  test('GET returns defaults with a revision; PUT validates fully, stores and signals forms', async () => {
+    const { kv, events, call } = setup();
+    const first = await call('GET', SETTINGS_PATH);
+    expect(await first.json()).toEqual(defaultSettings());
+    expect(first.headers.get('x-code-settings-revision')).toBe(settingsRevision(defaultSettings()));
+    const bad = await call('PUT', SETTINGS_PATH, { ...defaultSettings(), defaultHarness: 'gemini' });
     expect(bad.status).toBe(400);
     expect((await bad.json()).fields).toHaveProperty('defaultHarness');
-    expect((await handleRoute({ method: 'PUT', path: SETTINGS_PATH, body: '{' }, store, cache)).status).toBe(400);
+    expect((await call('PUT', SETTINGS_PATH, '{')).status).toBe(400);
     const next = { ...defaultSettings(), defaultHarness: 'none' };
-    expect((await handleRoute({ method: 'PUT', path: SETTINGS_PATH, body: JSON.stringify(next) }, store, cache)).status).toBe(200);
-    expect(store.data.get('settings')).toEqual(next);
-    expect((await handleRoute({ method: 'DELETE', path: SETTINGS_PATH }, store, cache)).status).toBe(405);
-    expect((await handleRoute({ method: 'GET', path: '/nope' }, store, cache)).status).toBe(404);
+    const saved = await call('PUT', SETTINGS_PATH, next);
+    expect(saved.status).toBe(200);
+    expect(kv.data.get('settings')).toEqual(next);
+    expect(events).toEqual([{ name: 'settings', data: { revision: settingsRevision(next) } }]);
+    expect((await call('DELETE', SETTINGS_PATH)).status).toBe(405);
+    expect((await call('GET', '/nope')).status).toBe(404);
+  });
+
+  test('a PUT based on an older revision is refused without writing', async () => {
+    const { kv, call } = setup();
+    const base = (await call('GET', SETTINGS_PATH)).headers.get('x-code-settings-revision')!;
+    expect((await call('PUT', `${SETTINGS_PATH}?base=${base}`, { ...defaultSettings(), defaultHarness: 'pi' })).status).toBe(200);
+    const stale = await call('PUT', `${SETTINGS_PATH}?base=${base}`, { ...defaultSettings(), defaultHarness: 'codex' });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).code).toBe('shard_settings_changed');
+    expect((kv.data.get('settings') as { defaultHarness: string }).defaultHarness).toBe('pi');
+    // Key order is not a change.
+    expect(settingsRevision({ a: 1, b: [1, { c: 2, d: 3 }] })).toBe(settingsRevision({ b: [1, { d: 3, c: 2 }], a: 1 }));
+  });
+
+  test('the view toggle persists and signals other windows', async () => {
+    const { kv, events, call } = setup();
+    expect(await (await call('GET', '/state')).json()).toMatchObject({ shardId: 'code', label: 'Code', view: 'chat' });
+    expect((await call('PUT', '/view', { view: 'editor' })).status).toBe(400);
+    expect((await call('PUT', '/view', { view: 'code' })).status).toBe(200);
+    expect(kv.data.get('view')).toEqual({ view: 'code' });
+    expect(await (await call('GET', '/state')).json()).toMatchObject({ view: 'code' });
+    expect(events).toEqual([{ name: 'view', data: { view: 'code' } }]);
   });
 
   test('harness status is cached, refreshable and asks Codex for plan usage only when usable', async () => {
     let calls = 0, usageCalls = 0;
     const cache = new HarnessStatusCache(30_000, async () => { calls++; return all(false, true, false); }, async () => { usageCalls++; return [{ harness: 'codex', window: 'primary', usedPercent: 10 }]; });
-    const store = memory();
-    const first = await (await handleRoute({ method: 'GET', path: '/harnesses' }, store, cache)).json();
-    expect(first.usage).toEqual({ codex: [{ harness: 'codex', window: 'primary', usedPercent: 10 }] });
-    await handleRoute({ method: 'GET', path: '/harnesses' }, store, cache);
+    const { call } = setup(cache);
+    const first = await (await call('GET', '/harnesses')).json();
+    expect(first.usage).toEqual({ codex: { reports: [{ harness: 'codex', window: 'primary', usedPercent: 10 }], at: expect.any(Number), source: 'live' } });
+    await call('GET', '/harnesses');
     expect([calls, usageCalls]).toEqual([1, 1]);
-    await handleRoute({ method: 'GET', path: '/harnesses?refresh=1' }, store, cache);
+    await call('GET', '/harnesses?refresh=1');
     expect(calls).toBe(2);
+  });
+
+  test('peek answers from the last result and refreshes in the background', async () => {
+    let calls = 0;
+    const cache = new HarnessStatusCache(0, async () => { calls++; await Bun.sleep(50); return all(true, false, false); }, async () => []);
+    expect(await cache.peek(defaultSettings(), 5)).toBeUndefined();
+    expect((await cache.peek(defaultSettings(), 1_000))?.detections.claude.usable).toBe(true);
+    const started = Date.now();
+    expect((await cache.peek(defaultSettings(), 1_000))?.detections.claude.usable).toBe(true);
+    expect(Date.now() - started).toBeLessThan(40);
+    expect(calls).toBeGreaterThanOrEqual(2);
   });
 
   test('binary path overrides reach detection', async () => {
