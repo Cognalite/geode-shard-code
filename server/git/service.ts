@@ -119,7 +119,7 @@ export async function diff(folder: string, options: Signal & { paths?: string[];
     if (wanted && !wanted.has(file.path)) continue;
     const args = file.status === 'untracked'
       ? ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', '/dev/null', file.path]
-      : ['diff', current.head ?? EMPTY_TREE, '--no-renames', '--no-color', '--no-ext-diff', '--', file.path];
+      : ['diff', current.head ?? EMPTY_TREE, '--no-renames', '--no-color', '--no-ext-diff', '--', `:(literal)${file.path}`];
     const result = await runGit(current.root, args, { ...options, maxBytes: max });
     // `--no-index` exits 1 when the files differ.
     if (result.code !== 0 && !(file.status === 'untracked' && result.code === 1)) throw failure(args, result);

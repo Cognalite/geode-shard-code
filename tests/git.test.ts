@@ -360,3 +360,20 @@ describe('attribution edge cases', () => {
     expect(changes.files.map(file => file.path)).toEqual(['vendor/lib']);
   });
 });
+
+test('file diffs treat brackets, wildcards and pathspec magic as literal filenames (R5.3)', async () => {
+  const names = ['route[1].ts', 'route1.ts', 'star*.ts', 'star-other.ts', 'query?.ts', 'query1.ts', ':(glob)*.ts'];
+  const dir = repo(Object.fromEntries(names.map(name => [name, 'before\n'])));
+  for (const [index, name] of names.entries()) writeFileSync(join(dir, name), `change-${index}\n`);
+  for (const [index, name] of names.entries()) {
+    const selected = await diff(dir, { paths: [name] });
+    expect(selected).toHaveLength(1);
+    expect(selected[0]!.patch).toContain(`+change-${index}`);
+    expect(selected[0]!.patch.match(/^diff --git /gm)).toHaveLength(1);
+  }
+  const all = await diff(dir);
+  expect(all).toHaveLength(names.length);
+  for (const file of all) expect(file.patch.match(/^diff --git /gm)).toHaveLength(1);
+  writeFileSync(join(dir, 'new[1]*?.ts'), 'untracked\n');
+  expect((await diff(dir, { paths: ['new[1]*?.ts'] }))[0]!.patch).toContain('+untracked');
+});

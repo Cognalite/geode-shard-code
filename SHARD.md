@@ -158,7 +158,8 @@ Plan usage comes from each harness's own reports: Claude Code's `rate_limit_even
 ## Git
 
 In code chats whose folder is a git repository, Code Mode reads branch, upstream ahead/behind
-and changed files with line counts, shows the working-tree diff by file, lists worktrees,
+and changed files with line counts, shows the working-tree diff by exact filename (including
+wildcard characters), lists worktrees,
 switches or creates branches, commits all changes with a message and pushes (setting the
 upstream on first push, never forcing, and naming only the current branch in an explicit refspec). It has no per-file discard and no hunk staging.
 
