@@ -63,6 +63,8 @@ export function git(cwd: string, ...args: string[]): string {
 /** A throwaway repository with one commit on `main`. */
 export function repo(files: Record<string, string> = { 'README.md': 'hello\n' }): string {
   const dir = tempDir('code-mode-repo-');
+  // Default worktree location is a sibling folder.
+  temps.push(`${dir}-worktrees`);
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.name', 'Test');
   git(dir, 'config', 'user.email', 'test@example.com');

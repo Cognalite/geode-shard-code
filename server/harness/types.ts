@@ -103,6 +103,8 @@ export type RunResult = {
   rateLimits: RateLimitReport[];
   durationMs: number;
   exitCode: number | null;
+  /** The billing route the adapter verified before work started, for owner-facing records. */
+  billing?: string;
 };
 
 export type RunOptions = {

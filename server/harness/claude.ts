@@ -85,7 +85,8 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
         initSeen = true;
         if (str(event.session_id)) state.session(str(event.session_id)!);
         // D7: only a plan login reports `apiKeySource: "none"`.
-        if (event.apiKeySource !== 'none') {
+        if (event.apiKeySource === 'none') state.billing = 'Claude plan (init apiKeySource: none)';
+        else {
           control.halt('refused', { code: 'billing_api_key', message: `Claude Code reported API-key billing (apiKeySource: ${JSON.stringify(event.apiKeySource ?? null)}); Code Mode delegates only on your Claude plan. Remove the API key or apiKeyHelper from its configuration.` });
         }
         return;

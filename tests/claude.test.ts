@@ -56,6 +56,7 @@ describe('Claude Code runs', () => {
       { harness: 'claude', window: 'five_hour', usingOverage: false, usedPercent: 22, resetsAt: 1792825200, status: 'allowed' },
       { harness: 'claude', window: 'seven_day', usingOverage: false, usedPercent: 29, resetsAt: 1793156400, status: 'allowed' },
     ]);
+    expect(result.billing).toBe('Claude plan (init apiKeySource: none)');
     expect(readFileSync(join(cwd, 'hello.txt'), 'utf8')).toBe('hi\n');
     const [call] = fake.runs();
     expect(call!.stdin).toBe('Create hello.txt containing hi');

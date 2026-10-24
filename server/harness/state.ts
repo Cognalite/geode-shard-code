@@ -7,6 +7,7 @@ export const DEFAULT_RESULT_CHARS = 32_000;
 
 export class RunState {
   sessionId?: string;
+  billing?: string;
   finalText = '';
   usage: Usage = emptyUsage();
   readonly files = new Map<string, FileKind | undefined>();
@@ -63,6 +64,7 @@ export class RunState {
       rateLimits: [...this.rateLimits.values()],
       durationMs: Date.now() - this.started,
       exitCode: outcome?.exitCode ?? null,
+      ...(this.billing ? { billing: this.billing } : {}),
     };
   }
 }

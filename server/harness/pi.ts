@@ -73,6 +73,7 @@ export async function runPi(options: RunOptions): Promise<RunResult> {
   if (!detection.usable || !detection.path) return refused('pi', options, { code: detection.auth.mode === 'api-key' ? 'billing_api_key' : 'harness_unavailable', message: detection.problem ?? 'pi is unavailable.' });
   const state = new RunState('pi', options);
   if (options.resume) state.session(options.resume);
+  state.billing = `ChatGPT sign-in (${PI_PROVIDER} OAuth)`;
   const usage = emptyUsage();
   let turns = 0, cost = 0, ended = false;
   let last: { stopReason?: string; error?: string } = {};

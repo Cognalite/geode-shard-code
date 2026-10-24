@@ -75,6 +75,7 @@ export async function runCodex(options: RunOptions): Promise<RunResult> {
   if (!detection.usable || !detection.path) return refused('codex', options, { code: detection.auth.mode === 'api-key' ? 'billing_api_key' : 'harness_unavailable', message: detection.problem ?? 'Codex is unavailable.' });
   const state = new RunState('codex', options);
   if (options.resume) state.session(options.resume);
+  state.billing = 'ChatGPT sign-in (codex login status)';
   const usage = emptyUsage();
   let turns = 0, lastError: string | undefined;
   let decided: { status: RunStatus; error?: RunError } | undefined;
