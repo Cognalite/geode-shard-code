@@ -23,6 +23,15 @@ export type View = 'chat' | 'code';
 export const readSettings = async (kv: KV, signal?: AbortSignal) => normalizeSettings(await kv.get(SETTINGS_KEY, signal));
 export const readView = async (kv: KV, signal?: AbortSignal): Promise<View> => (await kv.get(VIEW_KEY, signal) as { view?: View } | null)?.view === 'code' ? 'code' : 'chat';
 
+// Routes share a state store but can interleave across awaits. Hold the revision check and write together.
+const settingsWrites = new WeakMap<KV, Promise<unknown>>();
+async function saveSettings<T>(kv: KV, save: () => Promise<T>): Promise<T> {
+  const pending = (settingsWrites.get(kv) ?? Promise.resolve()).catch(() => {}).then(save);
+  settingsWrites.set(kv, pending);
+  try { return await pending; }
+  finally { if (settingsWrites.get(kv) === pending) settingsWrites.delete(kv); }
+}
+
 export type HarnessStatus = { detections: Record<HarnessId, Detection>; usage: Partial<Record<HarnessId, RateLimitReport[]>>; checkedAt: number };
 
 /** Detection is a few CLI calls per harness; keep one result and share concurrent requests. */
@@ -153,6 +162,8 @@ export async function handleRoute(request: RouteRequest, deps: RouteDeps, signal
       const checked = validateSettings(body);
       if (!checked.ok) return Response.json({ error: 'Some Code settings need attention.', code: 'invalid_settings', fields: checked.errors }, { status: 400 });
       // The form names the revision it edited (`?base=`), so values stored after it loaded are never overwritten unseen.
+      return await saveSettings(deps.kv, async () => {
+      signal?.throwIfAborted();
       const base = query.get('base');
       if (base && base !== settingsRevision(await readSettings(deps.kv, signal))) {
         return Response.json({ error: 'These settings changed elsewhere. Reload them, then save again.', code: 'shard_settings_changed' }, { status: 409 });
@@ -162,6 +173,7 @@ export async function handleRoute(request: RouteRequest, deps: RouteDeps, signal
       const revision = settingsRevision(checked.value);
       deps.emit('settings', { revision });
       return Response.json(checked.value, { headers: { [REVISION_HEADER]: revision } });
+      });
     }
     if (path === '/harnesses') {
       if (method !== 'GET') return methodNotAllowed();

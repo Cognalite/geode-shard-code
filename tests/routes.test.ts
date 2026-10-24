@@ -105,3 +105,20 @@ describe('git routes are bound to the chat folder', () => {
     expect((await call('POST', '/git/commit', { chat: 'mine', message: 'm' })).body.ok).toBe(true);
   }, 30_000);
 });
+
+test('concurrent settings saves compare and persist one revision atomically (A7)', async () => {
+  const { call } = setup();
+  const initial = defaultSettings();
+  const { settingsRevision } = await import('../server/routes');
+  const base = settingsRevision(initial);
+  const first = structuredClone(initial), second = structuredClone(initial);
+  first.defaultHarness = 'codex';
+  second.worktrees.branchPrefix = 'other/';
+  const results = await Promise.all([
+    call('PUT', `/settings/code?base=${base}`, first),
+    call('PUT', `/settings/code?base=${base}`, second),
+  ]);
+  expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+  const accepted = results.find(result => result.status === 200)!.body;
+  expect((await call('GET', '/settings/code')).body).toEqual(accepted);
+});
