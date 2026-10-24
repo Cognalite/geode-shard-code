@@ -24,8 +24,8 @@ and keeps chat behaviour. The toggle is saved in this Shard's state (`GET /state
 
 Only marked chats get Code Mode's model-facing parts; an unmarked chat sees nothing from it:
 
-- **Prompt** — a short, pi-style coding section (`scope: 'marked'`): coding identity, working
-  rules and the delegation policy. The model decides: questions and quick single-file edits it
+- **Prompt** — a short, pi-style coding section (`scope: 'marked'`): an orchestrator-first
+  identity (brief the harness, review its result), the delegation policy and working rules. The model decides: questions and quick single-file edits it
   handles itself; substantial changes (more than one file, test changes or debugging) go to the
   default harness without implementing them first; an owner-named harness ("use Codex for
   this") wins; and with no harness installed or enabled it codes directly.
