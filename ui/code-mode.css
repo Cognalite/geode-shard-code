@@ -62,7 +62,8 @@
 .code-mode-widget-close { position: absolute; z-index: 2; top: 2px; right: 4px; }
 .code-mode-widget-body { display: grid; gap: 10px; align-content: start; min-height: 0; overflow: auto; padding: 10px 12px 12px; font-size: calc(13px * var(--font-scale, 1)); }
 .code-mode-files { display: grid; gap: 12px; }
-.code-mode-files section h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: calc(12px * var(--font-scale, 1)); font-weight: 600; color: var(--secondary); }
+.code-mode-files section h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 4px; overflow-wrap: anywhere; font-size: calc(12px * var(--font-scale, 1)); font-weight: 600; color: var(--secondary); }
+.code-mode-attribution-note { margin: 0 0 4px; color: var(--secondary); font-size: calc(12px * var(--font-scale, 1)); }
 .code-mode-files ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .code-mode-files li { display: grid; gap: 2px; min-width: 0; }
 .code-mode-file {
@@ -86,6 +87,42 @@
 .code-mode-patch [data-line="hunk"] { color: var(--muted); }
 .code-mode-commit { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .code-mode-commit button { justify-self: end; }
+
+/* A job stays a two-line disclosure in the transcript, with inspectable files and usage. */
+.code-mode-job { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; min-width: 0; color: var(--ink); }
+.code-mode-job + li, li + .code-mode-job { border-top: 1px solid var(--line); }
+.code-mode-job-details { min-width: 0; }
+.code-mode-job-details > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto 14px; align-items: center; gap: 8px; padding: 8px 4px 8px 12px; cursor: pointer; list-style: none; }
+.code-mode-job-details > summary::-webkit-details-marker { display: none; }
+.code-mode-job-details > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.code-mode-job-details > summary > svg { width: 14px; height: 14px; color: var(--secondary); transform: rotate(-90deg); }
+.code-mode-job-details[open] > summary > svg { transform: rotate(0); }
+.code-mode-job-main { display: grid; min-width: 0; line-height: 1.45; }
+.code-mode-job-main > strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(13px * var(--font-scale, 1)); font-weight: 600; }
+.code-mode-job-line { display: flex; align-items: center; gap: 6px; min-width: 0; height: calc(19px * var(--font-scale, 1)); font-size: calc(11.5px * var(--font-scale, 1)); color: var(--secondary); }
+.code-mode-job-line > .ui-badge { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.code-mode-job-activity { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.code-mode-job-meta { display: grid; gap: 2px; align-self: start; max-width: 16ch; text-align: right; color: var(--secondary); font-size: calc(11.5px * var(--font-scale, 1)); line-height: 1.45; font-variant-numeric: tabular-nums; }
+.code-mode-job-meta > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.code-mode-job-actions { display: flex; min-width: 0; padding: 7px 10px 0 4px; }
+.code-mode-job-actions .ui-button { min-height: 28px; padding: 0 10px; font-size: calc(12px * var(--font-scale, 1)); }
+.code-mode-job-body { display: grid; gap: 8px; padding: 0 12px 12px; min-width: 0; color: var(--secondary); font-size: calc(12px * var(--font-scale, 1)); }
+.code-mode-job-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.code-mode-job-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; margin: 0; }
+.code-mode-job-facts dt { color: var(--muted); }
+.code-mode-job-facts dd { margin: 0; overflow-wrap: anywhere; }
+.code-mode-job-usage, .code-mode-job-files { display: grid; gap: 3px; min-width: 0; }
+.code-mode-job-files ul { display: grid; gap: 4px; padding: 0; margin: 0; max-height: 16em; overflow: auto; list-style: none; }
+.code-mode-job-files li { display: grid; gap: 1px; }
+.code-mode-job-path { color: var(--ink); overflow-wrap: anywhere; }
+.code-mode-job-result { max-height: 16em; overflow: auto; margin: 0; padding: 6px 0 6px 10px; border-inline-start: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); font: inherit; }
+.code-mode-job-result[data-error] { color: var(--danger); }
+.code-mode-job-result:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.code-mode-job-error { grid-column: 1 / -1; margin: 0 12px 10px; }
+
+@container conversation (max-width: 520px) {
+  .code-mode-job-meta > span:first-child { display: none; }
+}
 
 /* Settings */
 .code-mode-settings { display: grid; gap: 4px; }

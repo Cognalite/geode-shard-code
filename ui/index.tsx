@@ -2,6 +2,7 @@ import { defineModule, Entry, type UiComponent } from '@geode/ui';
 import CodeBar from './CodeBar';
 import CodeSettings from './CodeSettings';
 import CodeModeHost from './Host';
+import CodeJobCard from './JobCard';
 import './code-mode.css';
 
 export default defineModule({
@@ -15,5 +16,6 @@ export default defineModule({
       return <><Entry name="code.bar" /><Inner {...props} /></>;
     },
   },
+  replace: { 'chat.job-card': CodeJobCard },
   add: [{ to: 'shell.overlays', id: 'host', component: CodeModeHost, order: 60 }],
 });

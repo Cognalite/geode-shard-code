@@ -6,7 +6,7 @@ import type { CodeSettings } from '../server/settings';
 
 export type { CodeSettings, Detection, HarnessId, RateLimitReport, Worktree };
 
-export type GitFile = ChangedFile & { delegation?: { id: string; harness: HarnessId; title: string; changedSince: boolean } };
+export type GitFile = ChangedFile & { delegation?: { id: string; harness: HarnessId; title: string; confidence?: 'reported' | 'observed'; changedSince: boolean } };
 export type GitSummary =
   | { repo: false; folder: string }
   | { repo: true; folder: string; root: string; branch: string | null; head: string | null; upstream: string | null; ahead: number; behind: number;

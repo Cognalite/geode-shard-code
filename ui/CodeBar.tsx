@@ -4,7 +4,7 @@ import { forwardRef, useMemo, type ButtonHTMLAttributes, type ReactNode } from '
 import { Badge, Popover, Spinner, useConnection, useCurrentChat, useServer } from '@geode/ui';
 import { BranchPanel, DelegationsPanel, UsagePanel, usageHeadline } from './panels';
 import { BranchIcon, ChatIcon, CodeIcon, DiffIcon, GaugeIcon, HarnessIcon } from './icons';
-import { chooseView, openPanel, useCodeState, useInvalidation, usePanel, useRouteCall, useShared, useThrottled, type View } from './store';
+import { chooseView, openPanel, useCodeState, usePanel, useRouteCall, useShared, useThrottled, type View } from './store';
 import type { DelegationSummary, GitSummary, HarnessView } from './types';
 
 type ChipProps = ButtonHTMLAttributes<HTMLButtonElement> & { icon: ReactNode; active?: boolean };
@@ -27,8 +27,7 @@ export function useRefreshKey() {
   const { cursor } = useServer();
   const connection = useConnection();
   const throttled = useThrottled(cursor, 2_000);
-  const invalidations = useInvalidation();
-  return `${throttled}:${invalidations}:${connection}`;
+  return `${throttled}:${connection}`;
 }
 
 function Indicators({ chatId }: { chatId?: string }) {

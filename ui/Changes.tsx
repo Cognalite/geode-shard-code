@@ -8,8 +8,8 @@ import { HARNESS_LABELS, type FileDiff, type GitFile, type GitSummary } from './
 
 const STATUS_LETTER: Record<string, string> = { modified: 'M', added: 'A', deleted: 'D', untracked: 'U', conflicted: '!', 'type-changed': 'T' };
 
-function Patch({ chatId, path }: { chatId: string; path: string }) {
-  const diff = useShared<{ files: FileDiff[] }>(`/git/diff?chat=${encodeURIComponent(chatId)}&path=${encodeURIComponent(path)}`);
+function Patch({ chatId, path, refreshKey }: { chatId: string; path: string; refreshKey: unknown }) {
+  const diff = useShared<{ files: FileDiff[] }>(`/git/diff?chat=${encodeURIComponent(chatId)}&path=${encodeURIComponent(path)}`, 0, refreshKey);
   if (diff.error) return <Notice tone="error">{diff.error}</Notice>;
   if (!diff.value) return <Spinner size="small" label={`Loading ${path}`} />;
   const file = diff.value.files[0];
@@ -23,10 +23,10 @@ function Patch({ chatId, path }: { chatId: string; path: string }) {
 /** In a delegation's group, whether the owner (or another run) edited the file again afterwards. */
 function EditedSince({ file }: { file: GitFile }) {
   if (!file.delegation?.changedSince) return null;
-  return <span className="code-mode-attribution">Edited again after this delegation</span>;
+  return <span className="code-mode-attribution">Changed again since this delegation ended</span>;
 }
 
-function FileRow({ chatId, file }: { chatId: string; file: GitFile }) {
+function FileRow({ chatId, file, refreshKey }: { chatId: string; file: GitFile; refreshKey: unknown }) {
   const [open, setOpen] = useState(false);
   return <li data-status={file.status}>
     <button type="button" className="code-mode-file" aria-expanded={open} onClick={() => setOpen(value => !value)}>
@@ -35,7 +35,7 @@ function FileRow({ chatId, file }: { chatId: string; file: GitFile }) {
       <span className="code-mode-file-stat">{file.binary ? 'bin' : <><span className="code-mode-add">+{file.additions}</span><span className="code-mode-del">−{file.deletions}</span></>}</span>
     </button>
     <EditedSince file={file} />
-    {open && <Patch chatId={chatId} path={file.path} />}
+    {open && <Patch chatId={chatId} path={file.path} refreshKey={refreshKey} />}
   </li>;
 }
 
@@ -47,7 +47,7 @@ function ChangesBody({ chatId, summary }: { chatId: string; summary: GitSummary 
   const running = summary.running[0];
   const groups = new Map<string, GitFile[]>();
   for (const file of summary.files) {
-    const key = file.delegation ? file.delegation.id : '';
+    const key = file.delegation ? `${file.delegation.id}:${file.delegation.confidence ?? 'observed'}` : '';
     groups.set(key, [...(groups.get(key) ?? []), file]);
   }
   const commit = async () => {
@@ -64,10 +64,14 @@ function ChangesBody({ chatId, summary }: { chatId: string; summary: GitSummary 
     {error && <Notice tone="error">{error}</Notice>}
     {done && <Notice tone="info">{done}</Notice>}
     {!summary.files.length ? <EmptyState title="Working tree clean">No uncommitted changes on {summary.branch ?? 'this commit'}.</EmptyState>
-      : <div className="code-mode-files">{[...groups].map(([key, files]) => <section key={key || 'owner'} aria-label={key ? `Changed by ${files[0]!.delegation!.title}` : 'Changed outside delegations'}>
-        <h3>{key ? <><Badge tone="accent">{HARNESS_LABELS[files[0]!.delegation!.harness]}</Badge> {files[0]!.delegation!.title}</> : 'Not from a delegation'}</h3>
-        <ul>{files.map(file => <FileRow key={file.path} chatId={chatId} file={file} />)}</ul>
-      </section>)}</div>}
+      : <div className="code-mode-files">{[...groups].map(([key, files]) => {
+        const by = files[0]!.delegation, observed = by && by.confidence !== 'reported';
+        return <section key={key || 'owner'} aria-label={by ? `${observed ? 'Observed during' : 'Reported by'} ${by.title}` : 'Changed outside delegations'}>
+          <h3>{by ? <><Badge tone={observed ? 'neutral' : 'accent'}>{HARNESS_LABELS[by.harness]}</Badge> {by.title}{observed && <Badge>Observed</Badge>}</> : 'Not from a delegation'}</h3>
+          {observed && <p className="code-mode-attribution-note">Changed during this delegation; the harness did not report editing these files.</p>}
+          <ul>{files.map(file => <FileRow key={file.path} chatId={chatId} file={file} refreshKey={summary} />)}</ul>
+        </section>;
+      })}</div>}
     {summary.files.length > 0 && <form className="code-mode-commit" onSubmit={event => { event.preventDefault(); if (text.trim()) void commit(); }}>
       <TextField multiline rows={2} aria-label="Commit message" placeholder="Commit message" value={text} disabled={busy || !!running} maxLength={10_000} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && text.trim()) { event.preventDefault(); void commit(); } }} />
       <Button type="submit" variant="primary" busy={busy} disabled={!text.trim() || !!running}>Commit all</Button>

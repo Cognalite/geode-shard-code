@@ -49,8 +49,10 @@ export async function chooseView(call: ReturnType<typeof useRouteCall>, view: Vi
  * Data from a route, shared by every component asking for the same key, refreshed on an
  * interval while the window is visible and whenever `refreshKey` changes.
  */
-type Entry = { value?: unknown; error?: string; loading: boolean; at: number; inflight?: Promise<void> };
+type Entry = { value?: unknown; error?: string; loading: boolean; at: number; invalidated?: boolean; inflight?: Promise<void> };
 const cache = new Map<string, Entry>();
+const reloaders = new Map<string, Set<() => void>>();
+const reload = (key: string) => { reloaders.get(key)?.values().next().value?.(); };
 const dataListeners = new Set<() => void>();
 const dataSubscribe = (listener: () => void) => { dataListeners.add(listener); return () => { dataListeners.delete(listener); }; };
 const dataNotify = () => { for (const listener of dataListeners) listener(); };
@@ -64,15 +66,35 @@ export function useShared<T>(key: string | null, intervalMs = 0, refreshKey: unk
     const current = cache.get(key);
     if (current?.inflight) return current.inflight;
     if (!force && current && Date.now() - current.at < 400) return;
-    const next: Entry = { ...(current ?? { at: 0 }), loading: true };
-    next.inflight = call<T>(key).then(value => { cache.set(key, { value, loading: false, at: Date.now() }); }, error => {
-      cache.set(key, { ...(cache.get(key) ?? {}), value: cache.get(key)?.value, error: error instanceof Error ? error.message : String(error), loading: false, at: Date.now() });
-    }).finally(dataNotify);
+    const next: Entry = { ...(current ?? { at: 0 }), loading: true, invalidated: false };
+    const settled = (patch: Partial<Entry>) => {
+      const invalidated = cache.get(key)?.invalidated;
+      cache.set(key, { ...patch, invalidated, loading: false, at: invalidated ? 0 : Date.now() });
+    };
+    next.inflight = call<T>(key).then(value => settled({ value }), error => {
+      settled({ value: cache.get(key)?.value, error: error instanceof Error ? error.message : String(error) });
+    }).finally(() => {
+      dataNotify();
+      // A signal received during the request must not be erased by its older response.
+      if (cache.get(key)?.invalidated) reload(key);
+    });
     cache.set(key, next);
     dataNotify();
     return next.inflight;
   }, [call, key]);
-  useEffect(() => { void load(); }, [load, refreshKey]);
+  useEffect(() => {
+    if (!key) return;
+    const listeners = reloaders.get(key) ?? new Set<() => void>();
+    const refresh = () => { void load(true); };
+    listeners.add(refresh); reloaders.set(key, listeners);
+    return () => { listeners.delete(refresh); if (!listeners.size) reloaders.delete(key); };
+  }, [key, load]);
+  const requested = useRef({ key, refreshKey });
+  useEffect(() => {
+    const changed = requested.current.key === key && !Object.is(requested.current.refreshKey, refreshKey);
+    requested.current = { key, refreshKey };
+    void load(changed);
+  }, [key, load, refreshKey]);
   useEffect(() => {
     if (!key || !intervalMs) return;
     const timer = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, intervalMs);
@@ -83,17 +105,11 @@ export function useShared<T>(key: string | null, intervalMs = 0, refreshKey: unk
 
 /** Refresh every shared key starting with `prefix` (after an action or a server signal). */
 export function invalidate(prefix: string) {
-  for (const [key, entry] of cache) if (key.startsWith(prefix)) cache.set(key, { ...entry, at: 0 });
+  for (const [key, entry] of cache) if (key.startsWith(prefix)) {
+    cache.set(key, { ...entry, at: 0, invalidated: true });
+    reload(key);
+  }
   dataNotify();
-  invalidations++;
-  notifyInvalidation();
-}
-let invalidations = 0;
-const invalidationListeners = new Set<() => void>();
-const notifyInvalidation = () => { for (const listener of invalidationListeners) listener(); };
-/** A counter that advances on every `invalidate`, for `useShared`'s `refreshKey`. */
-export function useInvalidation(): number {
-  return useSyncExternalStore(listener => { invalidationListeners.add(listener); return () => { invalidationListeners.delete(listener); }; }, () => invalidations, () => invalidations);
 }
 
 /** Changes at most every `ms` milliseconds while `value` keeps changing. */
