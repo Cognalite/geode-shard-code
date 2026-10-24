@@ -111,6 +111,7 @@ const json = (value: unknown) => value as Json;
 export class DelegationService {
   readonly locks = new FolderLocks();
   private readonly live = new Map<string, { delegation: Delegation; record: DelegationRecord; reason?: StopReason }>();
+  private readonly pending = new Map<string, { record: DelegationRecord; reason?: StopReason }>();
   private readonly writes = new Map<string, Promise<void>>();
   private readonly unsaved = new Map<string, DelegationRecord>();
 
@@ -182,6 +183,8 @@ export class DelegationService {
 
   /** Stop one live delegation (its whole process tree). */
   stop(id: string, reason: StopReason = 'cancelled'): boolean {
+    const pending = this.pending.get(id);
+    if (pending) { pending.reason ??= reason; return true; }
     const live = this.live.get(id);
     if (!live) return false;
     live.reason ??= reason;
@@ -192,6 +195,7 @@ export class DelegationService {
   /** The live delegation carried by `jobId`, if any. */
   byJob(jobId: string): string | undefined {
     for (const [id, live] of this.live) if (live.record.jobId === jobId) return id;
+    for (const [id, pending] of this.pending) if (pending.record.jobId === jobId) return id;
   }
 
   /**
@@ -199,6 +203,7 @@ export class DelegationService {
    * cancel deadline). Resolves false when nothing was running.
    */
   async stopAndWait(id: string, reason: StopReason, signal?: AbortSignal): Promise<boolean> {
+    if (this.pending.has(id)) return this.stop(id, reason);
     const live = this.live.get(id);
     if (!live || !this.stop(id, reason)) return false;
     await new Promise<void>(resolve => {
@@ -212,6 +217,7 @@ export class DelegationService {
 
   /** Stop everything and wait for the records to settle as interrupted (server shutdown or withdrawal). */
   async stopAll(): Promise<void> {
+    for (const id of this.pending.keys()) this.stop(id, 'interrupted');
     const pending = [...this.live.keys()].map(id => { this.stop(id, 'interrupted'); return this.live.get(id)?.delegation.result; });
     await Promise.allSettled(pending);
     await Promise.allSettled([...this.settling]);
@@ -252,16 +258,19 @@ export class DelegationService {
         startedAt: running.startedAt, ...(resume ? { resumed: resume } : {}),
         progress: `${HARNESS_NAMES[harness]} is starting…`, filesSoFar: 0,
       };
+      this.pending.set(id, { record });
       const jobId = await observer.attach?.(structuredClone(record));
       if (jobId) record.jobId = jobId;
       await this.save(record, signal);
       signal?.throwIfAborted();
       await observer.beforeRun?.();
+      if (this.pending.get(id)?.reason) throw new CodeError('cancelled', 'The delegation stopped before the harness started.', 409);
     } catch (error) {
       if (record) {
-        const failed: DelegationRecord = { ...record, status: 'cancelled', endedAt: now(), error: { code: 'start_failed', message: error instanceof Error ? error.message : String(error) } };
+        const failed: DelegationRecord = { ...record, status: this.pending.get(id)?.reason ?? (signal?.aborted || (error as { code?: string })?.code === 'cancelled' ? 'cancelled' : 'failed'), endedAt: now(), error: { code: 'start_failed', message: error instanceof Error ? error.message : String(error) } };
         await this.save(failed).catch(failure => this.log('Could not persist the refused start.', id, failure));
       }
+      this.pending.delete(id);
       release();
       await place.undo();
       throw error;
@@ -291,6 +300,7 @@ export class DelegationService {
       },
     }, this.options.adapters ?? ADAPTERS);
     this.live.set(id, { delegation, record });
+    this.pending.delete(id);
     this.emit({ id, chatId: request.chatId, status: 'running' });
     const settled = delegation.result.then(async result => {
       if (writeTimer) clearTimeout(writeTimer);
@@ -298,6 +308,14 @@ export class DelegationService {
         ...record, status: 'failed', endedAt: now(), error: { code: 'record_failed', message: `The delegation finished but its record could not be completed: ${error instanceof Error ? error.message : String(error)}` },
       }));
       final = boundedRecord(final);
+      const applyStop = () => {
+        const reason = this.live.get(id)?.reason;
+        if (!reason || final.status === reason) return false;
+        final.status = reason;
+        final.error = { code: reason, message: reason === 'interrupted' ? 'Code Mode stopped while this delegation was settling.' : 'The delegation was stopped.' };
+        return true;
+      };
+      applyStop();
       try { await this.save(final); }
       catch (error) {
         this.log('Could not persist the detailed delegation result; saving a compact terminal record.', id, error);
@@ -309,11 +327,16 @@ export class DelegationService {
           if (this.unsaved.size > KEEP_RECORDS) this.unsaved.delete(this.unsaved.keys().next().value!);
         }
       }
+      try { await observer.settled?.(structuredClone(final)); }
+      catch (error) { this.log('Could not deliver the delegation outcome.', id, error); }
+      // Core may cancel while the CLI has exited but its record/job completion is still in flight.
+      if (applyStop()) {
+        try { await this.save(final); }
+        catch (error) { this.log('Could not persist the final stop state.', id, error); this.unsaved.set(id, final); }
+      }
       this.live.delete(id);
       release();
       this.emit({ id, chatId: request.chatId, status: final.status });
-      try { await observer.settled?.(structuredClone(final)); }
-      catch (error) { this.log('Could not deliver the delegation outcome.', id, error); }
       return structuredClone(final);
     });
     this.settling.add(settled);
@@ -516,7 +539,8 @@ export function describeDelegation(record: DelegationRecord, maxChars = 8_000): 
   if (record.error) lines.push(`Error (${record.error.code}): ${record.error.message}${record.error.resetsAt ? ` The plan window resets at ${resetsAtText(record.error.resetsAt)}.` : ''}`);
   if (record.changes) {
     const files = record.changes.files;
-    lines.push(files.length ? `Changed files (${files.length + (record.changes.more ?? 0)}): ${files.map(file => `${file.path}${file.source === 'git' ? ' (not reported by the harness)' : ''}`).join(', ')}${record.changes.more ? ', …' : ''}` : 'No net file changes.');
+    const count = files.length + (record.changes.more ?? 0);
+    lines.push(count ? `Changed files (${count}): ${files.map(file => `${file.path}${file.source === 'git' ? ' (not reported by the harness)' : ''}`).join(', ')}${record.changes.more ? `${files.length ? ', ' : ''}… (${record.changes.more} omitted)` : ''}` : 'No net file changes.');
     if (record.changes.unchanged.length) lines.push(`Reported but unchanged in the end: ${record.changes.unchanged.slice(0, 20).join(', ')}`);
     if (record.changes.head.after && record.changes.head.after !== record.changes.head.before) lines.push(`HEAD changed during the delegation: now ${record.changes.head.after.slice(0, 12)}.`);
   } else if (record.filesTouched?.length) lines.push(`Files the harness reported: ${record.filesTouched.join(', ')}`);

@@ -47,6 +47,8 @@ test('large Unicode results and file ledgers persist terminal records below 64 K
   expect(settled.status).toBe('completed');
   const stored = await service.get(started.record.id);
   expect(stored?.status).toBe('completed');
+  expect(describeDelegation(stored!)).toContain('Changed files (300)');
+  expect(describeDelegation(stored!)).not.toContain('No net file changes');
   expect(Buffer.byteLength(JSON.stringify(stored))).toBeLessThanOrEqual(65_536);
 });
 

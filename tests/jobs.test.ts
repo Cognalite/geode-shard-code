@@ -120,3 +120,46 @@ test('billing refusals and plan resets are included in the completion note and d
   await (await delegations.start({ chatId: 'c', chatFolder: repo(), task: 'task', title: 'Guard' }, defaultSettings(), { claude: ready }, handoff.observer)).settled;
   expect(jobs.records.get('job-1')).toMatchObject({ status: 'failed', result: { text: expect.stringContaining('The plan window resets at'), data: { status: 'stopped', error: { code: 'overage', resetsAt: 1_800_000_000 } } } });
 });
+
+test('Stop during terminal persistence keeps the job and delegation ledger coherent', async () => {
+  const jobs = fakeJobs('c');
+  const { kv, service: delegations } = service(async () => result());
+  const set = kv.set;
+  let release!: () => void, writing!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const reached = new Promise<void>(resolve => { writing = resolve; });
+  kv.set = async (key, value, signal) => {
+    if (key.startsWith('delegation:') && (value as any).status === 'completed') { writing(); await gate; }
+    return set(key, value, signal);
+  };
+  const handoff = jobHandOff(() => jobs.api);
+  const started = await delegations.start({ chatId: 'c', chatFolder: repo(), task: 'task', title: 'Late stop' }, defaultSettings(), { claude: ready }, handoff.observer);
+  await reached;
+  jobs.records.get('job-1')!.status = 'cancelled';
+  await delegations.stopAndWait(started.record.id, 'cancelled', AbortSignal.timeout(1900));
+  release();
+  expect((await started.settled).status).toBe('cancelled');
+  expect((await delegations.get(started.record.id))?.status).toBe('cancelled');
+});
+
+test('a stale running read cannot launch after core Stop arrived during its RPC reply', async () => {
+  const jobs = fakeJobs('c');
+  let runs = 0;
+  const { service: delegations } = service(async () => { runs++; return result(); });
+  const get = jobs.api.get;
+  jobs.api.get = async id => {
+    const snapshot = await get(id);
+    const job = jobs.records.get(id)!;
+    job.status = 'cancelled';
+    const delegationId = (job.data as { delegationId: string }).delegationId;
+    await delegations.stopAndWait(delegations.byJob(id) ?? delegationId, 'cancelled');
+    return snapshot;
+  };
+  const handoff = jobHandOff(() => jobs.api);
+  let started;
+  try { started = await delegations.start({ chatId: 'c', chatFolder: repo(), task: 'task', title: 'Stopped before launch' }, defaultSettings(), { claude: ready }, handoff.observer); }
+  catch (error) { await handoff.failed(error); }
+  if (started) await started.settled;
+  expect(runs).toBe(0);
+  expect((await delegations.list())[0]?.status).toBe('cancelled');
+});

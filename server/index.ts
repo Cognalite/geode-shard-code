@@ -46,7 +46,8 @@ export default defineShard({
   // the delegation's process tree within the deadline (about two seconds).
   jobs: {
     async cancel(job, signal) {
-      const id = delegations.byJob(job.id);
+      // Stop may arrive before jobs.start's receipt; its start data already identifies the pending delegation.
+      const id = delegations.byJob(job.id) ?? (job.data as { delegationId?: string } | undefined)?.delegationId;
       if (id) await delegations.stopAndWait(id, job.status === 'interrupted' ? 'interrupted' : 'cancelled', signal);
     },
   },
