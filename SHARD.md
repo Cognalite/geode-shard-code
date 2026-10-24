@@ -153,7 +153,8 @@ not spend or token caps:
 
 Plan usage comes from each harness's own reports: Claude Code's `rate_limit_event`
 (five-hour and seven-day utilisation), and Codex's `account/rateLimits/read` through
-`codex app-server`. Stop also cancels this post-run collection and its process tree. pi reports no plan windows.
+`codex app-server`. Stop also cancels this post-run collection and its process tree.
+pi reports no plan windows.
 
 ## Git
 
