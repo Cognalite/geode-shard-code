@@ -1,13 +1,13 @@
 // Real-server journeys: the built Geode at GEODE_CHECKOUT runs this repository's committed HEAD as a
 // Native Shard, with fake harness CLIs set as binary overrides (no real harness ever runs).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { GeodeFixture, TestModelRequest } from '@geode/shard-sdk/testing';
+import type { GeodeFixture, TestModelRequest, TestModelTurn } from '@geode/shard-sdk/testing';
 import { CODING_PROMPT } from '../server/prompt';
 import { defaultSettings } from '../server/settings';
-import { cleanupTemps, git, repo, tempDir } from './helpers';
+import { alive, cleanupTemps, git, repo, tempDir } from './helpers';
 
 const { startGeode } = await import(pathToFileURL(join(process.env.GEODE_CHECKOUT!, 'dist/sdk/testing.js')).href);
 const ROOT = resolve(import.meta.dir, '..');
@@ -44,6 +44,83 @@ const createChat = async (title: string, folder: string, marks?: string[]) =>
   (await geode.owner.action<{ chatId: string }>({ type: 'create', title, folder, permissionMode: 'yolo', ...(marks ? { marks } : {}) })).chatId;
 const texts = (request: TestModelRequest) => request.messages.map(message => message.text).join('\n');
 const toolNames = (request: TestModelRequest) => request.tools.map(tool => tool.name);
+
+type Job = {
+  id: string; shardId: string; chatId: string; callId: string; title: string; status: string; background: boolean;
+  progress?: { text: string; data?: { filesTouched: number } }; reason?: string;
+  result?: { text: string; data?: { sessionId?: string; delegationId?: string; filesTouched?: { path: string; source: string; confidence: string }[] } };
+};
+type ChatView = {
+  chat: { revision: number; run?: { id: string; status: string; phase: string; error?: string } };
+  messages: { role: string; text: string; results?: { callId: string; status?: string; text: string; error?: boolean; jobIds?: string[] }[] }[];
+};
+const chatView = (id: string) => geode.owner.json<ChatView>(`/api/chats/${id}`);
+const jobs = async (id: string) => (await geode.owner.json<{ jobs: Job[] }>(`/api/owner/chats/${id}/jobs`)).jobs;
+const jobNotes = (request: TestModelRequest) => request.messages.filter(message => /^\[Geode state update/.test(message.text)).map(message => message.text).join('\n');
+const delegateCall = (title: string) => ({ id: crypto.randomUUID(), name: 'shard_code__delegate', arguments: { task: `Create hello.txt for ${title}`, title, harness: 'claude' } });
+
+/** A local fake with an explicit release gate and a real descendant; never change the shared fake CLIs. */
+function gatedHarness() {
+  wrappers({ FAKE_WRITE: 'hello.txt=hi\\n' });
+  const control = tempDir('code-mode-job-gate-');
+  const script = join(control, 'claude.ts');
+  writeFileSync(script, `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+const args = process.argv.slice(3), root = ${JSON.stringify(control)};
+if (args[0] === '--version' || args[0] === 'auth') await import(${JSON.stringify(FAKE)});
+else {
+  const stdin = await new Response(Bun.stdin).text();
+  const flag = name => args[args.indexOf(name) + 1];
+  const session = args.includes('--resume') ? flag('--resume') : flag('--session-id');
+  appendFileSync(root + '/calls', JSON.stringify({ args, stdin, session }) + '\\n');
+  const lines = readFileSync(${JSON.stringify(join(import.meta.dir, 'fixtures/claude/start.jsonl'))}, 'utf8').trim().split('\\n')
+    .map(line => line.replaceAll('{{cwd}}', process.cwd()).replaceAll('{{session}}', session));
+  const out = value => console.log(typeof value === 'string' ? value : JSON.stringify(value));
+  out(lines[0]);
+  const child = spawn('sleep', ['300'], { stdio: 'ignore' });
+  child.unref();
+  writeFileSync(root + '/pids', JSON.stringify([process.pid, child.pid]));
+  let progress = '';
+  while (!existsSync(root + '/release')) {
+    const next = existsSync(root + '/progress') ? readFileSync(root + '/progress', 'utf8') : 'Inspecting the repository';
+    if (next !== progress) { progress = next; out({ type: 'assistant', message: { content: [{ type: 'text', text: progress }] } }); }
+    await Bun.sleep(25);
+  }
+  writeFileSync('hello.txt', 'hi\\n');
+  for (const line of lines.slice(1, -1)) out(line);
+  const result = JSON.parse(lines.at(-1)); result.result = 'Journey job finished; hello.txt contains hi.'; out(result);
+}
+`);
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${script}" claude "$@"\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
+  return {
+    release: () => writeFileSync(join(control, 'release'), 'yes'),
+    progress: (text: string) => writeFileSync(join(control, 'progress'), text),
+    pids: () => existsSync(join(control, 'pids')) ? JSON.parse(readFileSync(join(control, 'pids'), 'utf8')) as number[] : [],
+    calls: () => existsSync(join(control, 'calls')) ? readFileSync(join(control, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { args: string[]; session: string }) : [],
+  };
+}
+
+async function waitingJob(chatId: string, callId: string) {
+  const view = await until(() => chatView(chatId), value => value.chat.run?.phase === 'waiting for jobs', 'the run waiting for its delegation');
+  const result = view.messages.flatMap(message => message.results ?? []).find(item => item.callId === callId)!;
+  expect(result).toMatchObject({ status: 'complete' });
+  expect(result.error).toBeUndefined();
+  expect(result.text).toContain('Started delegation');
+  expect(result.jobIds).toHaveLength(1);
+  const job = (await jobs(chatId)).find(item => item.id === result.jobIds![0])!;
+  expect(job).toMatchObject({ shardId: 'code', chatId, callId, status: 'running', background: false });
+  expect(result.text).toContain(`(job ${job.id})`);
+  expect(view.chat.run?.status).toBe('running');
+  return { job, runId: view.chat.run!.id };
+}
+
+async function expectTreeStopped(fake: ReturnType<typeof gatedHarness>) {
+  const pids = fake.pids();
+  expect(pids).toHaveLength(2);
+  await until(async () => pids.every(pid => !alive(pid)), Boolean, 'the fake CLI and its descendant to stop');
+}
 
 let project: string;
 beforeAll(async () => {
@@ -89,6 +166,87 @@ describe('marked scope', () => {
 });
 
 describe('delegation and git flows through the real server', () => {
+  test('D3: delegate returns its job immediately; the run waits, reviews completion and resumes the harness on follow-up', async () => {
+    const fake = gatedHarness();
+    const chatId = await createChat('Review a background delegation', repo(), ['code']);
+    try {
+      const call = delegateCall('Background greeting');
+      await geode.model.script([call], 'The harness is still working.', 'I reviewed the completed greeting.');
+      await geode.chats.send(chatId, 'Delegate the greeting and review its result.');
+      const { job, runId } = await waitingJob(chatId, call.id);
+      const progress = await until(async () => (await jobs(chatId))[0], value => value?.progress?.text.includes('Inspecting the repository') ?? false, 'live job progress');
+      expect(progress.progress?.data?.filesTouched).toBe(0);
+      const waiting = await geode.model.requests();
+      expect(waiting).toHaveLength(2);
+      expect(jobNotes(waiting[1]!)).toContain(`"${job.title}" running`);
+      expect(jobNotes(waiting[1]!)).not.toContain('Journey job finished');
+      expect(fake.pids().every(alive)).toBe(true);
+
+      fake.release();
+      await geode.chats.wait(chatId);
+      const completed = (await jobs(chatId))[0]!;
+      expect(completed).toMatchObject({ id: job.id, status: 'completed', result: { data: { delegationId: expect.any(String), sessionId: expect.any(String) } } });
+      expect(completed.result?.text).toContain('Journey job finished');
+      expect(completed.result?.data?.filesTouched).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'hello.txt', source: expect.any(String), confidence: 'reported' })]));
+      const reviewed = await chatView(chatId);
+      expect(reviewed.chat.run).toMatchObject({ id: runId, status: 'completed' });
+      expect(reviewed.messages.at(-1)?.text).toBe('I reviewed the completed greeting.');
+      const requests = await geode.model.requests();
+      expect(requests).toHaveLength(3);
+      expect(jobNotes(requests[2]!)).toContain(`"${job.title}" completed`);
+      expect(jobNotes(requests[2]!)).toContain('Journey job finished');
+      await expectTreeStopped(fake);
+
+      const followup = delegateCall('Extend the greeting');
+      await geode.model.script([followup], 'I reviewed the follow-up.');
+      await geode.chats.send(chatId, 'Continue with the same harness session.');
+      const view = await geode.chats.wait(chatId);
+      expect(view.messages.flatMap(message => message.results ?? []).find(item => item.callId === followup.id)?.text).toContain("continuing this chat's previous session");
+      const calls = fake.calls();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.args).toContain('--resume');
+      expect(calls[1]!.session).toBe(calls[0]!.session);
+      expect(calls[1]!.session).toBe(completed.result?.data?.sessionId);
+      expect((await jobs(chatId)).every(item => item.status === 'completed')).toBe(true);
+      await expectTreeStopped(fake);
+    } finally {
+      await geode.owner.action({ type: 'stop', chatId });
+      wrappers({ FAKE_WRITE: 'hello.txt=hi\\n' });
+    }
+  }, 60_000);
+
+  test('D3: a completion wakes an idle failed chat and the wake reviews the job under foreground authority', async () => {
+    const fake = gatedHarness();
+    const chatId = await createChat('Wake after provider failure', repo(), ['code']);
+    try {
+      // The serialized fixture also replays provider events. A malformed done event injects
+      // a nonretryable provider failure after delegate settles, leaving the chat idle.
+      const call = delegateCall('Idle greeting');
+      await geode.model.script([call], [{ type: 'done', calls: null }] as unknown as TestModelTurn);
+      await geode.chats.send(chatId, 'Delegate, then recover from a provider failure.');
+      await geode.chats.wait(chatId);
+      const idle = await chatView(chatId);
+      expect(idle.chat.run?.status).toBe('failed');
+      const job = (await jobs(chatId))[0]!;
+      expect(job).toMatchObject({ status: 'running', background: false });
+      expect(fake.pids().every(alive)).toBe(true);
+      await geode.model.script('I reviewed the result after waking.');
+      fake.release();
+      const wake = await until(() => chatView(chatId), value => value.chat.run?.id !== idle.chat.run?.id && value.chat.run?.status === 'completed', 'the idle chat wake');
+      expect(wake.messages.at(-1)?.text).toBe('I reviewed the result after waking.');
+      const requests = await geode.model.requests();
+      expect(requests).toHaveLength(1);
+      expect(jobNotes(requests[0]!)).toContain(`"${job.title}" completed`);
+      expect(jobNotes(requests[0]!)).toContain('Journey job finished');
+      expect(requests[0]!.system).toContain(CODING_PROMPT.slice(0, 80));
+      expect((await jobs(chatId))[0]).toMatchObject({ id: job.id, status: 'completed', background: false });
+      await expectTreeStopped(fake);
+    } finally {
+      await geode.owner.action({ type: 'stop', chatId });
+      wrappers({ FAKE_WRITE: 'hello.txt=hi\\n' });
+    }
+  }, 60_000);
+
   test('delegate in a code chat → attributed diff → commit → push; git routes refuse foreign chats', async () => {
     const remote = tempDir('code-mode-journey-remote-');
     git(remote, 'init', '-q', '--bare');
@@ -125,7 +283,7 @@ describe('delegation and git flows through the real server', () => {
     const callId = crypto.randomUUID();
     await geode.model.script([{ id: callId, name: 'shard_code__delegate', arguments: { task: 'Work for a long time', title: 'Long work' } }], 'Started.');
     await geode.chats.send(chatId, 'Do the long thing.');
-    await geode.chats.wait(chatId);
+    await waitingJob(chatId, callId);
     const running = await until(() => route<{ delegations: { id: string; status: string; progress?: string }[] }>(`/delegations?chat=${chatId}`), value => value.body.delegations[0]?.status === 'running', 'the running delegation');
     const id = running.body.delegations[0]!.id;
     const chat = await geode.owner.json<{ chat: { revision: number } }>(`/api/chats/${chatId}`);
@@ -149,7 +307,7 @@ describe('delegation and git flows through the real server', () => {
 
 
 describe('the Code Mode interface in WebKit', () => {
-  const screens = process.env.CODE_MODE_SCREENS ?? tempDir('code-mode-screens-');
+  const screens = process.env.CODE_MODE_SCREENS ?? '/home/zones/src/geodedev/Geode-wt/cm-screens/native-jobs/';
   mkdirSync(screens, { recursive: true });
   const shot = async (page: Page, name: string, locator?: ReturnType<Page['locator']>) => {
     await page.waitForTimeout(150);
@@ -161,6 +319,84 @@ describe('the Code Mode interface in WebKit', () => {
     await geode.owner.action({ type: 'settings', settings: { ...bootstrap.settings, theme: value } });
     await page.waitForFunction((name: string) => document.documentElement.dataset.theme === name, value);
   };
+
+  test('D3: the reply job card shows live progress and completion; owner Stop and chat Stop cancel the whole fake CLI tree', async () => {
+    const page = await geode.render({ viewport: { width: 1440, height: 900 } });
+    const capture = async (name: string, card: ReturnType<Page['locator']>) => {
+      for (const color of ['dark', 'light'] as const) {
+        await theme(page, color);
+        for (const width of [1440, 390]) {
+          await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+          await card.scrollIntoViewIfNeeded();
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+          expect(await card.evaluate(element => {
+            const box = element.getBoundingClientRect();
+            return box.left >= 0 && box.right <= innerWidth + 1 && element.scrollWidth <= element.clientWidth + 1;
+          })).toBe(true);
+          await shot(page, `job-${name}-${color}-${width}`);
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await theme(page, 'dark');
+    };
+    for (const outcome of ['completed', 'owner-stop', 'chat-stop'] as const) {
+      const fake = gatedHarness();
+      const folder = repo();
+      const chatId = await createChat(`Job card ${outcome}`, folder, ['code']);
+      try {
+        const call = delegateCall(`Greeting ${outcome}`);
+        await geode.model.script([call], 'I am waiting for the harness.', 'I reviewed the job outcome.');
+        await geode.chats.send(chatId, 'Show this delegation in the reply.');
+        const { job } = await waitingJob(chatId, call.id);
+        await page.locator(`[data-chat-id="${chatId}"]`).first().click();
+        const card = page.locator(`li[data-part="chat.job-card"][data-job-id="${job.id}"]`);
+        await card.getByText('Running', { exact: true }).waitFor();
+        expect(await card.getAttribute('data-shard-id')).toBe('code');
+        expect(await card.locator('..').evaluate(element => element.tagName)).toBe('UL');
+        await card.getByText('Inspecting the repository', { exact: false }).first().waitFor();
+        fake.progress('Checking the greeting before review');
+        await card.getByText('Checking the greeting before review', { exact: false }).first().waitFor();
+        const elapsed = card.locator('summary').getByText(/^\d+s$/);
+        const before = await elapsed.textContent();
+        await until(() => elapsed.textContent(), value => value !== before, 'the job elapsed time to tick');
+        expect(fake.pids().every(alive)).toBe(true);
+        if (outcome === 'completed') {
+          await capture('running', card);
+          await page.reload();
+          await card.getByText('Running', { exact: true }).waitFor();
+          await card.getByText('Checking the greeting before review', { exact: false }).first().waitFor();
+          fake.release();
+          await geode.chats.wait(chatId);
+          await card.getByText('Completed', { exact: true }).waitFor();
+          expect(await card.getByRole('button', { name: /^Stop/ }).count()).toBe(0);
+          await card.locator('summary').click();
+          await card.getByText('Journey job finished', { exact: false }).first().waitFor();
+          await card.getByText(folder, { exact: false }).first().waitFor();
+          await card.getByRole('region', { name: 'Harness usage' }).waitFor();
+          await card.getByRole('region', { name: 'Harness files' }).getByText('hello.txt', { exact: true }).waitFor();
+          await capture('completed-expanded', card);
+        } else {
+          if (outcome === 'owner-stop') await card.getByRole('button', { name: /^Stop/ }).click();
+          else await page.getByTestId('run-stop').click();
+          await card.getByText('Stopped', { exact: true }).waitFor();
+          await until(() => jobs(chatId), list => list[0]?.status === 'cancelled', 'the cancelled job');
+          await until(() => route(`/delegations?chat=${chatId}`), value => value.body.delegations[0]?.status === 'cancelled', 'the cancelled Native ledger');
+          const view = await geode.chats.wait(chatId);
+          expect(view.chat.run?.status).toBe(outcome === 'chat-stop' ? 'interrupted' : 'completed');
+          expect(await card.getByRole('button', { name: /^Stop/ }).count()).toBe(0);
+          if (outcome === 'owner-stop') {
+            const requests = await geode.model.requests();
+            expect(jobNotes(requests.at(-1)!)).toContain('Stopped by the owner');
+            await capture('owner-stopped', card);
+          }
+        }
+        await expectTreeStopped(fake);
+      } finally {
+        await geode.owner.action({ type: 'stop', chatId });
+        wrappers({ FAKE_WRITE: 'hello.txt=hi\\n' });
+      }
+    }
+  }, 150_000);
 
   test('toggle marks new chats; indicators, widgets and actions work on a code chat; modes stay per chat', async () => {
     const page = await geode.render({ viewport: { width: 1440, height: 900 } });
@@ -339,4 +575,47 @@ describe('the Code Mode interface in WebKit', () => {
     await page.mouse.wheel(0, 1200);
     await shot(page, 'settings-dark-lower');
   }, 120_000);
+});
+
+describe('D3 server restart', () => {
+  test('restart interrupts the job and reconciles the Native ledger without replay; Resume reviews the interruption', async () => {
+    const fake = gatedHarness();
+    const chatId = await createChat('Interrupted across restart', repo(), ['code']);
+    try {
+      const call = delegateCall('Greeting across restart');
+      await geode.model.script([call], 'The harness is still working.');
+      await geode.chats.send(chatId, 'Start work that will be interrupted by a restart.');
+      const { job } = await waitingJob(chatId, call.id);
+      await until(async () => fake.pids(), pids => pids.length === 2, 'the fake process tree');
+      expect(fake.pids().every(alive)).toBe(true);
+      const ledger = (await route(`/delegations?chat=${chatId}`)).body.delegations[0];
+      expect(ledger).toMatchObject({ status: 'running' });
+      const bootMarker = join(geode.home, 'safe-mode.json');
+      const before = JSON.parse(readFileSync(bootMarker, 'utf8')).boot;
+      await geode.model.script('I reviewed the interrupted delegation; it was not replayed.');
+      // Request a normal-mode restart through the real owner route, keeping Shards enabled.
+      await geode.owner.action({ type: 'shard', input: { operation: 'safe-mode', enabled: false } });
+      await until(async () => JSON.parse(readFileSync(bootMarker, 'utf8')).boot, value => typeof value === 'number' && value !== before, 'the restarted server', 60_000);
+      const reconciled = await until(async () => {
+        try { return await route(`/delegations?chat=${chatId}`); } catch { return undefined; }
+      }, value => value?.body.delegations?.[0]?.status === 'interrupted', 'the reconciled Native ledger');
+      expect(reconciled!.body.delegations[0]).toMatchObject({ id: ledger.id, status: 'interrupted' });
+      expect(await jobs(chatId)).toEqual([expect.objectContaining({ id: job.id, status: 'interrupted' })]);
+      expect((await chatView(chatId)).chat.run?.status).toBe('interrupted');
+      expect(await geode.model.requests()).toHaveLength(0);
+      await expectTreeStopped(fake);
+      expect(fake.calls()).toHaveLength(1);
+      await geode.owner.action({ type: 'resume', chatId });
+      const resumed = await geode.chats.wait(chatId);
+      expect(resumed.messages.at(-1)?.text).toBe('I reviewed the interrupted delegation; it was not replayed.');
+      const requests = await geode.model.requests();
+      expect(requests).toHaveLength(1);
+      expect(jobNotes(requests[0]!)).toContain(`"${job.title}" interrupted`);
+      expect(fake.calls()).toHaveLength(1);
+      expect((await jobs(chatId))[0]).toMatchObject({ id: job.id, status: 'interrupted' });
+    } finally {
+      await geode.owner.action({ type: 'stop', chatId });
+      wrappers({ FAKE_WRITE: 'hello.txt=hi\\n' });
+    }
+  }, 90_000);
 });
