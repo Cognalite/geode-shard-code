@@ -1,18 +1,18 @@
 // Code chat tools (`scope: 'marked'`): git status, worktrees and harness delegation.
 // Handlers act only on the invoking chat's folder, its repository's worktrees and its own delegations.
 import { realpath } from 'node:fs/promises';
-import type { ShardTool, ToolInput, ToolResult } from '@geode/shard-sdk/server';
+import type { Json, ShardTool, ToolInput, ToolResult } from '@geode/shard-sdk/server';
 import { describeDelegation, MAX_TASK_CHARS, MAX_TITLE_CHARS, type DelegationService } from './delegation-service';
 import { CodeError, describeError } from './errors';
 import { repositoryRoot, status } from './git/service';
 import { cleanupWorktrees, createWorktree, worktrees } from './git/worktrees';
-import { handOff } from './handoff';
+import { jobHandOff, type Jobs } from './handoff';
 import { HARNESS_IDS, HARNESS_NAMES, type HarnessId } from './harness/types';
 import { gitStatusNote } from './prompt';
 import { readSettings, type HarnessStatusCache } from './routes';
 import type { KV } from './store';
 
-export type ToolDeps = { kv: KV; delegations: DelegationService; harnesses: HarnessStatusCache };
+export type ToolDeps = { kv: KV; delegations: DelegationService; harnesses: HarnessStatusCache; jobs(): Jobs; log?(message: string, data?: Json): void };
 
 const fail = (error: unknown): ToolResult => {
   const { code, message } = describeError(error);
@@ -92,7 +92,7 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
       },
     },
     delegate: {
-      description: 'Hand a substantial coding task to a coding harness (Claude Code, Codex or pi) on the owner\'s plan. It works in this chat\'s folder (or a worktree), in the background, under its own permission rules; Geode does not review its individual edits or commands. A follow-up to the same harness in this chat continues its session. One delegation runs per folder: use a worktree for parallel work.',
+      description: 'Hand a substantial coding task to a coding harness (Claude Code, Codex or pi) on the owner\'s plan. It runs as a background job in this chat\'s folder (or a worktree) under its own permission rules; Geode does not review its individual edits or commands. Its result arrives as a note when it finishes. A follow-up to the same harness in this chat continues its session. One delegation runs per folder: use a worktree for parallel work.',
       parameters: { type: 'object', additionalProperties: false, required: ['task', 'title'], properties: {
         task: { type: 'string', maxLength: MAX_TASK_CHARS, description: 'A complete brief: the goal, relevant files, constraints and how to verify. For a follow-up, what changed since the last delegation.' },
         title: { type: 'string', maxLength: MAX_TITLE_CHARS, description: 'A short label for the owner, such as "Add CSV export".' },
@@ -103,8 +103,9 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
       metadata: { readOnly: false, scope: { kind: 'template', label: 'start a coding harness on "{args.title}" in {folder}; once started it acts under its own permission rules, not Geode approvals', target: 'code-delegate:{folder}' } },
       scope: 'marked',
       handler: async (input, signal) => {
+        const { kv, delegations, harnesses, jobs, log } = deps();
+        const handoff = jobHandOff(jobs, log);
         try {
-          const { kv, delegations, harnesses } = deps();
           const settings = await readSettings(kv, signal);
           const harness = input.args.harness;
           if (harness !== undefined && !(HARNESS_IDS as readonly string[]).includes(harness as string)) throw new CodeError('invalid_arguments', `Choose ${HARNESS_IDS.join(', ')}.`);
@@ -112,19 +113,18 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
           const task = typeof input.args.task === 'string' ? input.args.task : '';
           const title = typeof input.args.title === 'string' ? input.args.title : '';
           const worktree = optionalText(input.args.worktree, 'worktree', 4096);
-          // WAVE 2B: the hand-off starts a Geode background job bound to this invocation.
-          const handoff = handOff();
+          // The hand-off starts the Geode job bound to this invocation before the harness runs.
           const started = await delegations.start({
             chatId: input.chat.id, chatFolder: input.chat.folder, task, title,
             ...(harness ? { harness: harness as HarnessId } : {}), ...(worktree ? { worktree } : {}),
             ...(input.args.newSession === true ? { newSession: true } : {}),
           }, settings, detections, handoff.observer, signal);
-          return { text: await handoff.started(started) };
-        } catch (error) { return fail(error); }
+          return { text: handoff.started(started) };
+        } catch (error) { await handoff.failed(error); return fail(error); }
       },
     },
     delegation_status: {
-      description: 'The state of this chat\'s delegations: with an id, its status, changed files and the harness\'s bounded reply; without, a short list of recent ones. Read-only.',
+      description: 'The state of this chat\'s delegations: with an id, its progress while running, or its status, changed files, usage and the harness\'s bounded reply once settled; without, a short list of recent ones. Read-only.',
       parameters: { type: 'object', additionalProperties: false, properties: { id: { type: 'string', description: 'A delegation id from delegate.' } } },
       metadata: { readOnly: true },
       scope: 'marked',
@@ -135,17 +135,16 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
           if (id) {
             const record = await delegations.get(id, signal);
             if (!record || record.chatId !== input.chat.id) throw new CodeError('unknown_delegation', `No delegation ${id} in this chat.`);
-            if (record.status !== 'running') await delegations.markSeen([id], signal);
             return { text: describeDelegation(record) };
           }
           const list = (await delegations.list({ chatId: input.chat.id }, signal)).slice(0, 10);
           if (!list.length) return { text: 'No delegations in this chat yet.' };
-          return { text: list.map(record => `- ${record.id} "${record.title}" (${HARNESS_NAMES[record.harness]}): ${record.status}${record.status === 'running' ? ` — ${record.progress ?? 'starting'}` : record.seen ? '' : ', result not read yet'}`).join('\n') };
+          return { text: list.map(record => `- ${record.id} "${record.title}" (${HARNESS_NAMES[record.harness]}): ${record.status}${record.status === 'running' ? ` — ${record.progress ?? 'starting'}` : ''}`).join('\n') };
         } catch (error) { return fail(error); }
       },
     },
     delegation_stop: {
-      description: 'Stop one of this chat\'s running delegations; the harness and everything it started are stopped. Changes it already made stay in the folder.',
+      description: 'Stop one of this chat\'s running delegations; the harness and everything it started are stopped, and its job settles with what it did so far. Changes it already made stay in the folder.',
       parameters: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } },
       metadata: { readOnly: false, scope: { kind: 'template', label: 'stop delegation {args.id}', target: 'code-delegation:{args.id}' } },
       scope: 'marked',
@@ -155,8 +154,9 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
           const id = optionalText(input.args.id, 'id', 64) ?? '';
           const record = await delegations.get(id, signal);
           if (!record || record.chatId !== input.chat.id) throw new CodeError('unknown_delegation', `No delegation ${id} in this chat.`);
-          if (record.status !== 'running' || !delegations.stop(id)) return { text: `Delegation ${id} is not running (${record.status}).` };
-          return { text: `Stopping delegation ${id} ("${record.title}"). Check delegation_status for its final state.` };
+          // The same stop as the job's cancel handler; the settled delegation then completes its job.
+          if (record.status !== 'running' || !await delegations.stopAndWait(id, 'cancelled', AbortSignal.timeout(5_000))) return { text: `Delegation ${id} is not running (${record.status}).` };
+          return { text: `Stopped delegation ${id} ("${record.title}"). Its job note reports what it changed before it stopped.` };
         } catch (error) { return fail(error); }
       },
     },

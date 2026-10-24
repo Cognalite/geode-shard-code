@@ -1,10 +1,10 @@
 // Delegations (D6, D9): choose the harness and folder, claim the folder, snapshot, run the adapter,
 // attribute the changes and keep a durable record per delegation in Shard state.
 // The service knows nothing about how a running delegation reaches the chat; that is the
-// tool's job hand-off (see `server/handoff.ts`).
+// tool's job hand-off (see `server/handoff.ts`), which binds each delegation to a Geode job.
 import { createHash, randomBytes } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
-import type { Json } from '@geode/shard-sdk/server';
+import type { Json, ShardJob, ShardJobOutcome } from '@geode/shard-sdk/server';
 import { attribute, snapshot, type DelegationChanges, type Snapshot } from './git/attribution';
 import { repositoryRoot } from './git/service';
 import { cleanupWorktrees, createWorktree, worktrees, worktreeSlug } from './git/worktrees';
@@ -31,20 +31,27 @@ export type DelegationRecord = {
   /** Set when the delegation runs in a worktree other than the chat folder's. */
   worktree?: { path: string; branch: string | null; created: boolean };
   status: DelegationStatus;
+  /** The Geode background job that carries this delegation (D3). */
+  jobId?: string;
+  /** What the run was started with; empty model/effort means the CLI's own default. */
+  model?: string;
+  effort?: string;
+  permission?: string;
   startedAt: number;
   endedAt?: number;
   resumed?: string;
   sessionId?: string;
   progress?: string;
+  /** Files the harness reported so far (running only). */
+  filesSoFar?: number;
   result?: { text: string; truncated: boolean };
   error?: RunError;
   usage?: Usage;
+  rateLimits?: RateLimitReport[];
   durationMs?: number;
   billing?: string;
   filesTouched?: string[];
   changes?: DelegationChanges & { more?: number };
-  /** The model has read the settled result. */
-  seen?: boolean;
 };
 
 export type StartRequest = {
@@ -61,9 +68,24 @@ export type StartRequest = {
 };
 
 export type Observer = {
+  /**
+   * Called once the request is valid and the folder claimed, before the harness starts; returns
+   * the id of the job that carries the delegation. A throw refuses the delegation (nothing runs).
+   */
+  attach?(record: DelegationRecord): Promise<string | undefined>;
   progress?(record: DelegationRecord): void;
   settled?(record: DelegationRecord): void;
 };
+
+/** The parts of `context.jobs` the service reads to reconcile its ledger on start. */
+export type JobsReader = {
+  get(id: string, signal?: AbortSignal): Promise<ShardJob | null>;
+  list(chatId?: string, signal?: AbortSignal): Promise<ShardJob[]>;
+  complete(id: string, outcome: ShardJobOutcome, signal?: AbortSignal): Promise<unknown>;
+};
+
+/** How a stop ends the record: a stop by the owner, chat or model (`cancelled`), or withdrawal (`interrupted`). */
+export type StopReason = 'cancelled' | 'interrupted';
 
 export type Started = { record: DelegationRecord; settled: Promise<DelegationRecord> };
 
@@ -86,7 +108,7 @@ const json = (value: unknown) => value as Json;
 
 export class DelegationService {
   readonly locks = new FolderLocks();
-  private readonly live = new Map<string, { delegation: Delegation; record: DelegationRecord }>();
+  private readonly live = new Map<string, { delegation: Delegation; record: DelegationRecord; reason?: StopReason }>();
 
   constructor(private readonly kv: KV, private readonly options: {
     adapters?: Record<HarnessId, HarnessAdapter>;
@@ -96,14 +118,31 @@ export class DelegationService {
     env?: Record<string, string | undefined>;
   } = {}) {}
 
-  /** Records left `running` by an earlier server process have an unknown outcome: mark them interrupted, never replay. */
-  async recover(signal?: AbortSignal): Promise<number> {
+  /**
+   * Reconcile the ledger with Geode's job records after this server (re)starts. A record left
+   * `running` by an earlier process has no live harness here: its job tells what happened
+   * (Geode marks jobs of a stopped server `interrupted`, a Stop marks them `cancelled`, and a
+   * completed job means only the record write was lost). Nothing is ever replayed. A job still
+   * `running` without a live delegation is settled as failed so its chat is not left waiting.
+   */
+  async recover(jobs?: JobsReader, signal?: AbortSignal): Promise<number> {
     let count = 0;
+    const known = new Set<string>();
     for (const { value } of await this.kv.list(RECORD, signal)) {
       const record = value as DelegationRecord;
+      if (record?.jobId) known.add(record.jobId);
       if (record?.status !== 'running' || this.live.has(record.id)) continue;
-      await this.save({ ...record, status: 'interrupted', endedAt: now(), error: { code: 'interrupted', message: 'Geode stopped while this delegation was running; its outcome is unknown and it was not restarted.' } }, signal);
+      const job = record.jobId && jobs ? await jobs.get(record.jobId, signal).catch(() => null) : null;
+      await this.save(reconciled(record, job), signal);
+      if (job?.status === 'running') await jobs!.complete(job.id, { text: LOST_TEXT, error: true }, signal).catch(() => {});
       count++;
+    }
+    if (jobs) {
+      for (const job of await jobs.list(undefined, signal).catch(() => [] as ShardJob[])) {
+        if (job.status !== 'running' || known.has(job.id) || [...this.live.values()].some(live => live.record.jobId === job.id)) continue;
+        await jobs.complete(job.id, { text: LOST_TEXT, error: true }, signal).catch(() => {});
+        count++;
+      }
     }
     return count;
   }
@@ -129,32 +168,39 @@ export class DelegationService {
     return (await this.list({ root }, signal)).reverse().flatMap(record => record.changes ? [record.changes] : []);
   }
 
-  async markSeen(ids: string[], signal?: AbortSignal) {
-    for (const id of ids) {
-      const record = await this.get(id, signal);
-      if (record && record.status !== 'running' && !record.seen) await this.save({ ...record, seen: true }, signal);
-    }
-  }
-
-  stop(id: string): boolean {
+  /** Stop one live delegation (its whole process tree). */
+  stop(id: string, reason: StopReason = 'cancelled'): boolean {
     const live = this.live.get(id);
     if (!live) return false;
+    live.reason ??= reason;
     live.delegation.stop();
     return true;
   }
 
-  stopChat(chatId: string): string[] {
-    const stopped: string[] = [];
-    for (const [id, live] of this.live) if (live.record.chatId === chatId) { live.delegation.stop(); stopped.push(id); }
-    return stopped;
+  /** The live delegation carried by `jobId`, if any. */
+  byJob(jobId: string): string | undefined {
+    for (const [id, live] of this.live) if (live.record.jobId === jobId) return id;
   }
 
-  private withdrawing = false;
+  /**
+   * Stop a delegation and wait until its harness has exited, or until `signal` aborts (the jobs
+   * cancel deadline). Resolves false when nothing was running.
+   */
+  async stopAndWait(id: string, reason: StopReason, signal?: AbortSignal): Promise<boolean> {
+    const live = this.live.get(id);
+    if (!live || !this.stop(id, reason)) return false;
+    await new Promise<void>(resolve => {
+      const done = () => { signal?.removeEventListener('abort', done); resolve(); };
+      signal?.addEventListener('abort', done, { once: true });
+      if (signal?.aborted) done();
+      void live.delegation.result.then(done, done);
+    });
+    return true;
+  }
 
   /** Stop everything and wait for the records to settle as interrupted (server shutdown or withdrawal). */
   async stopAll(): Promise<void> {
-    this.withdrawing = true;
-    const pending = [...this.live.values()].map(live => { live.delegation.stop(); return live.delegation.result; });
+    const pending = [...this.live.keys()].map(id => { this.stop(id, 'interrupted'); return this.live.get(id)?.delegation.result; });
     await Promise.allSettled(pending);
     await Promise.allSettled([...this.settling]);
   }
@@ -185,12 +231,17 @@ export class DelegationService {
       if (root) before = await snapshot(place.folder, { signal });
       const session = request.newSession ? null : await this.kv.get(this.sessionKey(request.chatId, harness, place.folder), signal) as { sessionId?: string } | null;
       resume = session?.sessionId;
+      const run = runSettings(settings, harness);
       record = {
         id, chatId: request.chatId, harness, title, task: task.slice(0, STORED_TASK_CHARS), folder: place.folder, root,
         ...(place.worktree ? { worktree: place.worktree } : {}),
-        status: 'running', startedAt: running.startedAt, ...(resume ? { resumed: resume } : {}),
-        progress: `${HARNESS_NAMES[harness]} is starting…`,
+        status: 'running', ...(run.model ? { model: run.model } : {}), ...(run.effort ? { effort: run.effort } : {}),
+        ...(run.permission ? { permission: run.permission } : {}),
+        startedAt: running.startedAt, ...(resume ? { resumed: resume } : {}),
+        progress: `${HARNESS_NAMES[harness]} is starting…`, filesSoFar: 0,
       };
+      const jobId = await observer.attach?.(structuredClone(record));
+      if (jobId) record.jobId = jobId;
       await this.save(record, signal);
     } catch (error) {
       release();
@@ -203,6 +254,7 @@ export class DelegationService {
       lastWrite = now();
       if (this.live.has(id)) void this.save(record).catch(() => {});
     };
+    const files = new Set<string>();
     const delegation = startDelegation(harness, {
       prompt: task, cwd: place.folder, ...(resume ? { resume } : {}), ...runSettings(settings, harness),
       maxResultChars: STORED_RESULT_CHARS, ...(this.options.env ? { env: this.options.env } : {}),
@@ -210,8 +262,9 @@ export class DelegationService {
         if (event.type === 'session') record.sessionId = event.sessionId;
         else if (event.type === 'progress') record.progress = event.text;
         else if (event.type === 'usage') record.usage = event.usage;
+        else if (event.type === 'file') { files.add(event.path); record.filesSoFar = files.size; }
         else if (event.type === 'rate-limit') void this.recordUsage(event.report).catch(() => {});
-        if (event.type !== 'progress' && event.type !== 'session') return;
+        if (event.type !== 'progress' && event.type !== 'session' && event.type !== 'file') return;
         // Widgets refetch on this signal; one per second is plenty.
         if (now() - lastSignal >= 1_000) { lastSignal = now(); this.emit({ id, chatId: request.chatId, status: 'running' }); }
         try { observer.progress?.(structuredClone(record)); } catch { /* observers never break a run */ }
@@ -223,7 +276,7 @@ export class DelegationService {
     this.emit({ id, chatId: request.chatId, status: 'running' });
     const settled = delegation.result.then(async result => {
       if (writeTimer) clearTimeout(writeTimer);
-      const final = await this.finish(record, result, before, settings, request).catch((error): DelegationRecord => ({
+      const final = await this.finish(record, result, before, settings, request, this.live.get(id)?.reason).catch((error): DelegationRecord => ({
         ...record, status: 'failed', endedAt: now(), error: { code: 'record_failed', message: `The delegation finished but its record could not be completed: ${error instanceof Error ? error.message : String(error)}` },
       }));
       this.live.delete(id);
@@ -238,20 +291,22 @@ export class DelegationService {
     return { record: structuredClone(record), settled };
   }
 
-  private async finish(record: DelegationRecord, result: RunResult, before: Snapshot | undefined, settings: CodeSettings, request: StartRequest): Promise<DelegationRecord> {
+  private async finish(record: DelegationRecord, result: RunResult, before: Snapshot | undefined, settings: CodeSettings, request: StartRequest, reason?: StopReason): Promise<DelegationRecord> {
     // A stop before the harness started work comes back as `refused` with code `cancelled`; it is a stop all the same.
     const stopped = result.status === 'cancelled' || result.error?.code === 'cancelled';
-    const withdrawn = stopped && this.withdrawing;
+    const withdrawn = stopped && reason === 'interrupted';
     const final: DelegationRecord = {
       ...record, status: withdrawn ? 'interrupted' : stopped ? 'cancelled' : result.status, endedAt: now(), durationMs: result.durationMs,
       ...(result.sessionId ? { sessionId: result.sessionId } : {}),
       result: { text: result.text, truncated: result.truncated },
       ...(withdrawn ? { error: { code: 'interrupted', message: 'Code Mode stopped (Geode restarted or the Shard was turned off) while this delegation was running.' } } : result.error ? { error: result.error } : {}),
       usage: result.usage,
+      ...(result.rateLimits.length ? { rateLimits: result.rateLimits.slice(-8) } : {}),
       ...(result.billing ? { billing: result.billing } : {}),
       filesTouched: result.filesTouched.slice(0, STORED_FILES),
     };
     delete final.progress;
+    delete final.filesSoFar;
     if (result.sessionId) await this.kv.set(this.sessionKey(request.chatId, record.harness, record.folder), { sessionId: result.sessionId, at: now() });
     for (const report of result.rateLimits) await this.recordUsage(report).catch(() => {});
     if (before) {
@@ -317,25 +372,95 @@ export class DelegationService {
   }
 }
 
-/** The bounded, model-facing account of one delegation. */
+const LOST_TEXT = 'Code Mode restarted while this delegation was running; its outcome is unknown and it was not restarted.';
+const STATUSES: readonly DelegationStatus[] = ['completed', 'failed', 'cancelled', 'refused', 'stopped', 'interrupted'];
+
+/** A record left `running` by an earlier process, settled from its job (or as interrupted without one). */
+export function reconciled(record: DelegationRecord, job: ShardJob | null): DelegationRecord {
+  const base: DelegationRecord = { ...record, endedAt: job?.settledAt ?? now() };
+  delete base.progress;
+  delete base.filesSoFar;
+  const data = (job?.result?.data ?? null) as { status?: string; usage?: JobUsage; durationMs?: number; sessionId?: string } | null;
+  if (job && (job.status === 'completed' || job.status === 'failed') && data && STATUSES.includes(data.status as DelegationStatus)) {
+    // The job settled with this delegation's outcome; only the record write was lost.
+    return {
+      ...base, status: data.status as DelegationStatus, result: { text: job.result!.text, truncated: !!job.result!.truncated },
+      ...(data.sessionId ? { sessionId: data.sessionId } : {}), ...(typeof data.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
+      ...(data.usage ? { usage: fromJobUsage(data.usage) } : {}),
+    };
+  }
+  if (job?.status === 'cancelled') return { ...base, status: 'cancelled', error: { code: 'cancelled', message: job.reason ?? 'Stopped.' } };
+  return { ...base, status: 'interrupted', error: { code: 'interrupted', message: job?.status === 'interrupted' && job.reason ? job.reason : 'Geode or Code Mode stopped while this delegation was running; its outcome is unknown and it was not restarted.' } };
+}
+
+/** Token usage as job data carries it (the benchmark and the job card read this shape). */
+export type JobUsage = { input: number; output: number; cached?: number; cacheWrite?: number; reasoning?: number; costUsd?: number; turns?: number };
+
+export function toJobUsage(usage: Usage | undefined): JobUsage {
+  const value = usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
+  return {
+    input: value.inputTokens, output: value.outputTokens,
+    ...(value.cacheReadTokens ? { cached: value.cacheReadTokens } : {}), ...(value.cacheWriteTokens ? { cacheWrite: value.cacheWriteTokens } : {}),
+    ...(value.reasoningTokens ? { reasoning: value.reasoningTokens } : {}),
+    ...(value.costUsd !== undefined ? { costUsd: value.costUsd } : {}), ...(value.turns !== undefined ? { turns: value.turns } : {}),
+  };
+}
+
+function fromJobUsage(usage: JobUsage): Usage {
+  return {
+    inputTokens: usage.input ?? 0, outputTokens: usage.output ?? 0, cacheReadTokens: usage.cached ?? 0, cacheWriteTokens: usage.cacheWrite ?? 0,
+    reasoningTokens: usage.reasoning ?? 0, ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}), ...(usage.turns !== undefined ? { turns: usage.turns } : {}),
+  };
+}
+
+const STATUS_WORDS: Record<DelegationStatus, string> = {
+  running: 'running', completed: 'completed', failed: 'failed', cancelled: 'stopped', refused: 'refused before it started work',
+  stopped: 'stopped by a billing guard', interrupted: 'interrupted',
+};
+
+const tokens = (count: number) => count >= 10_000 ? `${Math.round(count / 1000)}k` : count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
+
+/** One line of usage for notes and cards: tokens and the harness's own API-equivalent estimate. */
+export function usageLine(usage: Usage | undefined): string {
+  if (!usage) return '';
+  const parts = [`${tokens(usage.inputTokens)} input`, `${tokens(usage.outputTokens)} output`];
+  if (usage.cacheReadTokens) parts.push(`${tokens(usage.cacheReadTokens)} cached`);
+  if (usage.cacheWriteTokens) parts.push(`${tokens(usage.cacheWriteTokens)} cache writes`);
+  return `${parts.join(', ')} tokens${usage.costUsd !== undefined ? ` (about $${usage.costUsd.toFixed(2)} API-equivalent, not a charge)` : ''}`;
+}
+
+/** When a plan window resets, for refusals and stops at a plan limit. */
+export const resetsAtText = (resetsAt: number) => new Date(resetsAt * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+/** The bounded, model-facing account of one delegation (the job's completion text). */
 export function describeDelegation(record: DelegationRecord, maxChars = 8_000): string {
   const name = HARNESS_NAMES[record.harness];
-  const lines = [`Delegation ${record.id} — "${record.title}" (${name}) in ${record.folder}${record.worktree ? ` (worktree, branch ${record.worktree.branch ?? 'detached'})` : ''}: ${record.status}.`];
+  const how = [record.model, record.effort && `${record.effort} effort`].filter(Boolean).join(', ');
+  const lines = [`Delegation ${record.id} — "${record.title}" (${name}${how ? `, ${how}` : ''}) in ${record.folder}${record.worktree ? ` (worktree, branch ${record.worktree.branch ?? 'detached'})` : ''}: ${STATUS_WORDS[record.status]}.`];
   if (record.status === 'running') {
-    lines.push(`Running for ${Math.round((now() - record.startedAt) / 1000)} s. Latest: ${record.progress ?? 'starting'}`);
+    lines.push(`Running for ${Math.round((now() - record.startedAt) / 1000)} s${record.filesSoFar ? `, ${record.filesSoFar} file${record.filesSoFar === 1 ? '' : 's'} written so far` : ''}. Latest: ${record.progress ?? 'starting'}`);
     return lines.join('\n');
   }
-  if (record.error) lines.push(`Error (${record.error.code}): ${record.error.message}`);
+  if (record.error) lines.push(`Error (${record.error.code}): ${record.error.message}${record.error.resetsAt ? ` The plan window resets at ${resetsAtText(record.error.resetsAt)}.` : ''}`);
   if (record.changes) {
     const files = record.changes.files;
     lines.push(files.length ? `Changed files (${files.length + (record.changes.more ?? 0)}): ${files.map(file => `${file.path}${file.source === 'git' ? ' (not reported by the harness)' : ''}`).join(', ')}${record.changes.more ? ', …' : ''}` : 'No net file changes.');
+    if (record.changes.unchanged.length) lines.push(`Reported but unchanged in the end: ${record.changes.unchanged.slice(0, 20).join(', ')}`);
     if (record.changes.head.after && record.changes.head.after !== record.changes.head.before) lines.push(`The harness committed: HEAD is now ${record.changes.head.after.slice(0, 12)}.`);
   } else if (record.filesTouched?.length) lines.push(`Files the harness reported: ${record.filesTouched.join(', ')}`);
+  // Long file lists stay readable and leave room for the reply.
+  for (let index = 1; index < lines.length; index++) if (lines[index]!.length > 2_500) lines[index] = `${lines[index]!.slice(0, 2_500)}…`;
+  const usage = usageLine(record.usage);
+  if (usage) lines.push(`Usage: ${usage}${record.durationMs ? `, ${Math.round(record.durationMs / 1000)} s` : ''}.`);
+  if (record.sessionId) lines.push(`A follow-up delegation to ${name} from this chat and folder continues session ${record.sessionId}.`);
+  const reviewLine = record.status === 'completed' || record.changes?.files.length ? 'Review the changes (read the diff, run the checks) before you report, and say that ' + name + ' made them.' : '';
   const reply = record.result?.text.trim();
   if (reply) {
-    const room = Math.max(500, maxChars - lines.join('\n').length - 80);
+    // The reply gets the room left; everything else stays whole.
+    const room = Math.max(400, maxChars - lines.join('\n').length - reviewLine.length - 80);
     lines.push(`${name} reply${record.result!.truncated || reply.length > room ? ' (truncated)' : ''}:`, reply.length > room ? `${reply.slice(0, room)}…` : reply);
   }
-  lines.push('Review the changes (read the diff, run the checks) before you report.');
-  return lines.join('\n');
+  if (reviewLine) lines.push(reviewLine);
+  const text = lines.join('\n');
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 }

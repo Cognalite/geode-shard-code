@@ -108,7 +108,7 @@ const text = (value: unknown, field: string, max: number) => {
 export function delegationSummary(record: DelegationRecord) {
   return {
     id: record.id, chatId: record.chatId, harness: record.harness, title: record.title, folder: record.folder,
-    ...(record.worktree ? { worktree: record.worktree } : {}), status: record.status, startedAt: record.startedAt,
+    ...(record.worktree ? { worktree: record.worktree } : {}), ...(record.jobId ? { jobId: record.jobId } : {}), status: record.status, startedAt: record.startedAt,
     ...(record.endedAt ? { endedAt: record.endedAt } : {}), ...(record.progress ? { progress: record.progress } : {}),
     ...(record.error ? { error: record.error.message } : {}),
     files: record.changes?.files.length ?? record.filesTouched?.length ?? 0,
@@ -186,7 +186,9 @@ export async function handleRoute(request: RouteRequest, deps: RouteDeps, signal
     if (path === '/delegations/stop') {
       if (method !== 'POST') return methodNotAllowed();
       const id = text(parseBody(request).id, 'a delegation', 64);
-      if (!deps.delegations.stop(id)) throw new CodeError('not_running', 'That delegation is not running.', 409);
+      // Delegations carried by a job are stopped through Geode's job Stop (the UI does that); this
+      // is the same stop for the rest, and the settled delegation completes its job either way.
+      if (!await deps.delegations.stopAndWait(id, 'cancelled', AbortSignal.timeout(5_000))) throw new CodeError('not_running', 'That delegation is not running.', 409);
       return Response.json({ stopped: id });
     }
     if (path === '/git') {

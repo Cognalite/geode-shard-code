@@ -1,4 +1,4 @@
-import { defineShard, routeText, type ShardContext } from '@geode/shard-sdk/server';
+import { defineShard, routeText, type Json, type ShardContext } from '@geode/shard-sdk/server';
 import { codeContext } from './context';
 import { DelegationService } from './delegation-service';
 import { CodeError } from './errors';
@@ -11,6 +11,7 @@ let context: ShardContext;
 const kv = stateKV(() => context.state);
 const harnesses = new HarnessStatusCache();
 const delegations = new DelegationService(kv, { emit: (name, data) => { void context?.ui.emit(name, data).catch(() => {}); } });
+const log = (message: string, data?: Json) => { void context?.activity.log('warn', message, data).catch(() => {}); };
 
 /** A visible chat's working folder. Owner routes never take a path from the client. */
 async function chatFolder(chatId: string, signal?: AbortSignal): Promise<string> {
@@ -24,20 +25,25 @@ async function chatFolder(chatId: string, signal?: AbortSignal): Promise<string>
 export default defineShard({
   chatMark: { label: CHAT_MARK_LABEL },
   systemPrompt: [{ id: CODING_PROMPT_ID, label: CODING_PROMPT_LABEL, text: CODING_PROMPT, scope: 'marked' }],
-  tools: codeTools(() => ({ kv, delegations, harnesses })),
+  tools: codeTools(() => ({ kv, delegations, harnesses, jobs: () => context.jobs, log })),
 
   async start(value) {
     context = value;
-    await delegations.recover();
+    // Geode marks jobs of a stopped server interrupted; settle this Shard's ledger from them.
+    await delegations.recover(context.jobs);
+  },
+
+  // Owner Stop, chat Stop, chat deletion and withdrawal: Geode settles the job, then this stops
+  // the delegation's process tree within the deadline (about two seconds).
+  jobs: {
+    async cancel(job, signal) {
+      const id = delegations.byJob(job.id);
+      if (id) await delegations.stopAndWait(id, job.status === 'interrupted' ? 'interrupted' : 'cancelled', signal);
+    },
   },
 
   // Per-turn facts for code chats only: harness availability, git status and this chat's delegations.
   context: (input, signal, ctx) => codeContext(input, { kv, harnesses, delegations, shardId: ctx.shard.id }, signal),
-
-  // Chat Stop and deletion stop that chat's delegations (WAVE 2B: jobs take this over).
-  async lifecycle(event) {
-    if (event.type === 'stop' || event.type === 'chat.deleted') delegations.stopChat(event.chat.id);
-  },
 
   routes: (input, signal, ctx) => handleRoute({
     method: input.method,

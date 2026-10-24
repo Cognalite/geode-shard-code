@@ -26,7 +26,7 @@ Delegation:
 - If the owner names a harness ("use Codex for this"), use that one.
 - A follow-up to the same harness in this chat continues its session: say what changed since the last delegation.
 - One delegation runs per folder at a time. For parallel work, start the next one in its own worktree.
-- Delegations run in the background; follow them with delegation_status. When one finishes, review its result (read the diff, run the checks) before you report, and say which harness made the changes.
+- A delegation runs as a background job. Its result arrives in a note when it finishes, and your turn waits for it; delegation_status shows progress and delegation_stop stops one. Review each result (read the diff, run the checks) before you report, and say which harness made the changes.
 - The harness acts under its own permission rules once started. When no harness is available, do the work yourself.`;
 
 const describe = (detection: Detection | undefined, id: HarnessId) => {
@@ -67,13 +67,12 @@ export function gitStatusNote(current: GitStatus | null, running: RunningDelegat
   return lines.join('\n');
 }
 
-/** Per-turn note: this chat's running delegations and settled ones whose result the model has not read. */
+/**
+ * Per-turn note: this chat's running delegations and the folders they hold. Results reach the
+ * model through Geode's job notes; progress stays out of context so the note changes only when a
+ * delegation starts or ends.
+ */
 export function delegationsNote(records: DelegationRecord[]): string {
   const running = records.filter(record => record.status === 'running');
-  const unread = records.filter(record => record.status !== 'running' && !record.seen).slice(0, 5);
-  if (!running.length && !unread.length) return '';
-  const lines: string[] = [];
-  for (const record of running) lines.push(`Running: ${record.id} "${record.title}" (${HARNESS_NAMES[record.harness]}) in ${record.folder} — ${record.progress ?? 'starting'}`);
-  for (const record of unread) lines.push(`Finished, not reviewed yet: ${record.id} "${record.title}" (${HARNESS_NAMES[record.harness]}): ${record.status}. Read it with delegation_status.`);
-  return lines.join('\n');
+  return running.map(record => `Running: ${record.id} "${record.title}" (${HARNESS_NAMES[record.harness]}) in ${record.folder}; that folder takes no other delegation until it ends.`).join('\n');
 }
