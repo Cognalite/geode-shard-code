@@ -136,6 +136,8 @@ async function codex() {
     process.exit(auth === 'signedout' ? 1 : 0);
   }
   if (argv[0] === 'app-server') {
+    if (env.FAKE_LOG) appendFileSync(env.FAKE_LOG, `${JSON.stringify({ harness, argv, appServer: true, pid: process.pid })}\n`);
+    if (scenario === 'usage-hang') { process.on('SIGTERM', () => {}); return hang([]); }
     const replies = new Map(lines('codex/app-server.jsonl', '').map(text => JSON.parse(text)).filter(value => typeof value.id === 'number').map(value => [value.id, value]));
     if (auth === 'apikey') replies.set(2, { id: 2, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true } });
     let buffer = '';
@@ -147,7 +149,6 @@ async function codex() {
         if (typeof request.id === 'number' && replies.has(request.id)) out(JSON.stringify(replies.get(request.id)));
       }
     });
-    if (env.FAKE_LOG) appendFileSync(env.FAKE_LOG, `${JSON.stringify({ harness, argv, appServer: true })}\n`);
     return forever();
   }
   const stdin = await readStdin();

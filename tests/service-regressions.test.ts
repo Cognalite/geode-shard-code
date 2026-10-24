@@ -5,7 +5,10 @@ import { DelegationService, describeDelegation, type DelegationRecord } from '..
 import { defaultSettings } from '../server/settings';
 import { memoryKV } from '../server/store';
 import { emptyUsage, type HarnessAdapter, type HarnessId, type RunResult } from '../server/harness/types';
-import { cleanupTemps, repo } from './helpers';
+import { codexAdapter } from '../server/harness/codex';
+import { groupAlive } from '../server/platform/process-tree';
+import { readFileSync } from 'node:fs';
+import { alive, fakeHarnesses, tempDir, waitFor, cleanupTemps, repo } from './helpers';
 
 afterAll(cleanupTemps);
 const result = (): RunResult => ({ harness: 'claude', status: 'completed', text: 'Done', truncated: false, filesTouched: [], usage: emptyUsage(), rateLimits: [], durationMs: 1, exitCode: 0 });
@@ -89,3 +92,28 @@ test('a cleanup reservation refuses concurrent starts and releases afterwards (A
   } finally { release(); }
   expect((await (await service.start({ chatId: 'c', chatFolder: dir, task: 'task', title: 'After cleanup' }, defaultSettings(), detections)).settled).status).toBe('completed');
 });
+
+
+test('Stop during Codex usage settles the ledger and releases the folder before the cancel deadline (R5.1)', async () => {
+  const fake = fakeHarnesses({ only: ['codex'] }), dir = repo();
+  const pidfile = join(tempDir(), 'usage-child.pid');
+  const available = { codex: { ...detections.claude, harness: 'codex' as const, name: 'Codex' } };
+  const service = new DelegationService(memoryKV(), {
+    adapters: { ...adapters(async () => result()), codex: codexAdapter },
+    env: fake.with({ FAKE_SCENARIO: 'usage-hang', FAKE_PIDFILE: pidfile }),
+  });
+  const request = { chatId: 'usage-stop', chatFolder: dir, task: 'x', title: 'Usage stop', harness: 'codex' as const };
+  const started = await service.start(request, defaultSettings(), available);
+  try {
+    const child = Number(await waitFor(() => existsSync(pidfile) && readFileSync(pidfile, 'utf8')));
+    const root = fake.calls().find(call => call.appServer)!.pid!;
+    await service.stopAndWait(started.record.id, 'cancelled', AbortSignal.timeout(2000));
+    expect(alive(root)).toBe(false);
+    await waitFor(() => !alive(child) && !groupAlive(root), 1000);
+    expect(await Promise.race([started.settled, Bun.sleep(500).then(() => 'deadline')])).toMatchObject({ status: 'cancelled' });
+    expect((await service.get(started.record.id))?.status).toBe('cancelled');
+    expect(service.running()).toEqual([]);
+    const next = await service.start({ ...request, harness: 'claude' }, defaultSettings(), detections);
+    expect((await next.settled).status).toBe('completed');
+  } finally { await service.stopAll(); await started.settled; }
+}, 25_000);

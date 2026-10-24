@@ -121,7 +121,8 @@ export async function runCodex(options: RunOptions): Promise<RunResult> {
   const result = settle(state, outcome, decided, NAME);
   // Plan windows are not in the exec stream; ask the CLI once after the run (best effort).
   if (result.status !== 'refused' && result.status !== 'cancelled') {
-    const reports = await codexPlanUsage({ binaryPath: detection.path, env: options.env }).catch(() => []);
+    const reports = await codexPlanUsage({ binaryPath: detection.path, env: options.env, signal: options.signal }).catch(() => []);
+    if (options.signal?.aborted) return state.result('cancelled', outcome, { code: 'cancelled', message: `The ${NAME} delegation was stopped.` });
     if (reports.length) result.rateLimits = reports;
   }
   return result;
@@ -141,6 +142,7 @@ function codexMessage(message: string): string {
  * Returns [] when the account is not ChatGPT or the server cannot answer.
  */
 export async function codexPlanUsage(options: DetectOptions = {}, timeoutMs = 15_000): Promise<RateLimitReport[]> {
+  if (options.signal?.aborted) return [];
   const env = scrubEnv('codex', options.env);
   const path = resolveBinary('codex', options.binaryPath, env);
   const tree = spawnTree(path, ['app-server'], { cwd: process.cwd(), env });
@@ -171,6 +173,7 @@ export async function codexPlanUsage(options: DetectOptions = {}, timeoutMs = 15
   send({ id: 3, method: 'account/rateLimits/read' });
   const abort = () => void tree.stop(500);
   options.signal?.addEventListener('abort', abort, { once: true });
+  if (options.signal?.aborted) abort();
   try {
     await Promise.race([done, Bun.sleep(timeoutMs)]);
   } finally {

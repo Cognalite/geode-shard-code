@@ -120,3 +120,24 @@ describe('Codex billing guards (D7, O7)', () => {
     expect(await runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'signedout' }) })).toMatchObject({ status: 'refused', error: { code: 'harness_unavailable' } });
   });
 });
+
+
+test('already-aborted plan usage never starts an app server (R5.1)', async () => {
+  const fake = fakeHarnesses({ only: ['codex'] });
+  expect(await codexPlanUsage({ env: fake.env, signal: AbortSignal.abort() })).toEqual([]);
+  expect(fake.calls()).toEqual([]);
+});
+
+test('Stop during post-run usage cancels the adapter and its process tree (R5.1)', async () => {
+  const fake = fakeHarnesses({ only: ['codex'] });
+  const pidfile = join(tempDir(), 'usage-child.pid');
+  const controller = new AbortController();
+  const running = runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'usage-hang', FAKE_PIDFILE: pidfile }), signal: controller.signal });
+  try {
+    const child = Number(await waitFor(() => existsSync(pidfile) && readFileSync(pidfile, 'utf8')));
+    const root = fake.calls().find(call => call.appServer)!.pid!;
+    controller.abort();
+    expect(await Promise.race([running, Bun.sleep(2000).then(() => 'deadline')])).toMatchObject({ status: 'cancelled', error: { code: 'cancelled' } });
+    await waitFor(() => !alive(child) && !groupAlive(root), 1000);
+  } finally { controller.abort(); await running; }
+}, 25_000);
