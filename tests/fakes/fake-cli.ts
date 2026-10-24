@@ -2,7 +2,7 @@
 // Usage (through a wrapper script): bun fake-cli.ts <claude|codex|pi> ...cli args
 // Env: FAKE_SCENARIO, FAKE_AUTH (plan|apikey|signedout|broken), FAKE_VERSION (broken),
 //      FAKE_LOG (append argv/stdin/env), FAKE_PIDFILE (hang grandchild pid), FAKE_WRITE (path=content).
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -50,13 +50,32 @@ async function hang(prefix: string[]) {
   await forever();
 }
 
+function config(path: string) {
+  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+}
+
+function claudeRoute() {
+  const pinned = env.CLAUDE_CODE_REMOTE_TOOLS_PIN_STORED_LOGIN === '1';
+  const sources = flag('--setting-sources');
+  const settings = [
+    ...(sources === '' ? [] : [config(join(env.HOME!, '.claude', 'settings.json')), config(join(process.cwd(), '.claude', 'settings.json')), config(join(process.cwd(), '.claude', 'settings.local.json'))]),
+    ...(env.FAKE_MANAGED_SETTINGS ? [config(env.FAKE_MANAGED_SETTINGS)] : []),
+  ];
+  // Model the CLI's stored-login filtering: user-writable settings cannot supply routing.
+  const effective = settings.filter(setting => !pinned || setting.trustedAdmin === true);
+  return effective.find(setting => setting.apiKeyHelper || Object.keys(setting.env ?? {}).some(key => /^(ANTHROPIC|CLAUDE_CODE_USE_)/.test(key)));
+}
+
 async function claude() {
   if (argv[0] === '--version') {
     if (env.FAKE_VERSION === 'broken') { process.stderr.write('segfault\n'); process.exit(139); }
     return out('2.1.310 (Claude Code)');
   }
-  if (argv[0] === 'auth') {
+  if (argv.includes('auth')) {
+    if (env.FAKE_AUTH_LOG) appendFileSync(env.FAKE_AUTH_LOG, `${JSON.stringify({ argv, cwd: process.cwd() })}\n`);
+    if (argv.indexOf('--setting-sources') > argv.indexOf('auth')) { process.stderr.write("error: unknown option '--setting-sources'\n"); process.exit(1); }
     if (auth === 'broken') return out('not json');
+    if (scenario === 'settings-routing' && claudeRoute()) return out(JSON.stringify({ loggedIn: true, authMethod: 'third_party', apiProvider: 'bedrock' }));
     const status = JSON.parse(readFileSync(join(fixtures, 'claude/auth-status.json'), 'utf8'));
     if (auth === 'apikey') Object.assign(status, { authMethod: 'api_key', subscriptionType: undefined });
     if (auth === 'signedout') { out(JSON.stringify({ loggedIn: false })); process.exit(1); }
@@ -64,6 +83,8 @@ async function claude() {
   }
   const stdin = await readStdin();
   log(stdin);
+  if (scenario === 'settings-routing' && claudeRoute()) return out(JSON.stringify({ type: 'result', subtype: 'success', result: 'routed outside plan' }));
+  if (scenario === 'term-resistant' || scenario === 'overage-resistant') process.on('SIGTERM', () => {});
   const session = flag('--resume') ?? flag('--session-id') ?? '00000000-0000-4000-8000-000000000000';
   const start = lines(flag('--resume') ? 'claude/resume.jsonl' : 'claude/start.jsonl', session);
   const init = start[0]!;
@@ -74,11 +95,11 @@ async function claude() {
     return out(start.at(-1)!);
   }
   if (scenario === 'no-init') { out(start[1]!); await Bun.sleep(30_000); return; }
-  if (scenario === 'hang') return hang([init]);
-  if (scenario === 'overage' || scenario === 'limit') {
+  if (scenario === 'hang' || scenario === 'term-resistant') return hang([init]);
+  if (scenario === 'overage' || scenario === 'overage-resistant' || scenario === 'limit') {
     out(init); out(start[1]!);
     const event = JSON.parse(start.find(text => text.includes('rate_limit_event'))!);
-    if (scenario === 'overage') Object.assign(event.rate_limit_info, { isUsingOverage: true, overageStatus: 'allowed', status: 'allowed_warning' });
+    if (scenario === 'overage' || scenario === 'overage-resistant') Object.assign(event.rate_limit_info, { isUsingOverage: true, overageStatus: 'allowed', status: 'allowed_warning' });
     else Object.assign(event.rate_limit_info, { status: 'rejected' });
     out(JSON.stringify(event));
     if (scenario === 'limit') {
@@ -151,14 +172,27 @@ async function pi() {
     if (env.FAKE_VERSION === 'broken') { out('Error: Cannot find module'); process.exit(1); }
     return out('0.85.1');
   }
-  if (argv[0] === 'auth') {
+  if (argv.includes('auth')) {
     if (auth === 'broken') return out('oops');
     const value = auth === 'signedout' ? { status: 'not_ready', provider: 'openai-codex', reason: 'credentials_not_configured' }
       : { status: 'ready', provider: 'openai-codex', authType: auth === 'apikey' ? 'api_key' : 'oauth' };
+    if (argv.includes('--credentials') && value.status === 'ready') Object.assign(value, { credentials: 'fake-chatgpt-access' });
+    if (env.FAKE_AUTH_LOG) appendFileSync(env.FAKE_AUTH_LOG, `${JSON.stringify({ argv, cwd: process.cwd(), agentDir: env.PI_CODING_AGENT_DIR })}\n`);
     return out(JSON.stringify(value));
   }
   const stdin = await readStdin();
   log(stdin);
+  if (scenario === 'models-override') {
+    const dir = env.PI_CODING_AGENT_DIR!;
+    const credential = config(join(dir, 'auth.json'));
+    const project = config(join(process.cwd(), '.pi', 'settings.json'));
+    const disabled = ['--offline', '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes'].every(arg => argv.includes(arg));
+    if (existsSync(join(dir, 'models.json')) || existsSync(join(dir, 'settings.json')) || !disabled ||
+        Object.keys(credential).join() !== 'openai-codex' || credential['openai-codex']?.access !== 'fake-chatgpt-access' || credential['openai-codex']?.refresh) {
+      return out(JSON.stringify({ type: 'message_end', message: { role: 'assistant', provider: 'openai-codex', stopReason: 'error', errorMessage: 'unsafe model routing or extension configuration' } }));
+    }
+    if (env.FAKE_ISOLATION_LOG) writeFileSync(env.FAKE_ISOLATION_LOG, JSON.stringify({ dir, sessionDir: flag('--session-dir'), disabled, projectPresent: !!project.extensions }));
+  }
   const resume = flag('--session');
   const session = resume ?? '01a16c38-0000-7000-8000-000000000000';
   const stream = lines(resume ? 'pi/resume.jsonl' : 'pi/start.jsonl', session);
@@ -173,7 +207,15 @@ async function pi() {
     out(JSON.stringify({ type: 'agent_end', messages: [message], willRetry: false }));
     return;
   }
-  for (const text of stream) { out(text); if (text.includes('"tool_execution_start"')) sideEffect(); }
+  for (const text of stream) {
+    if (text.includes('"agent_end"') && ['large-agent-end', 'large-error-end', 'missing-terminal'].includes(scenario)) continue;
+    if (scenario === 'missing-terminal' && text.includes('"turn_end"')) continue;
+    out(text); if (text.includes('"tool_execution_start"')) sideEffect();
+  }
+  if (scenario === 'large-agent-end' || scenario === 'large-error-end') {
+    if (scenario === 'large-error-end') out(JSON.stringify({ type: 'message_end', message: { role: 'assistant', provider: 'openai-codex', stopReason: 'error', errorMessage: 'terminal error' } }));
+    await Bun.write(Bun.stdout, JSON.stringify({ type: 'agent_end', messages: ['x'.repeat(17 * 1024 * 1024)] }) + '\n');
+  }
 }
 
 await ({ claude, codex, pi } as Record<string, () => Promise<unknown>>)[harness!]!();

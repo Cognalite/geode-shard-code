@@ -1,7 +1,7 @@
 // Opt-in live smoke: one tiny real run per installed harness on the owner's plans, in throwaway git repos.
 // Not part of the test suite. Usage: bun scripts/live-smoke.ts [claude] [codex] [pi]
 // Bogus API-key variables are set in the base environment on purpose: the adapters must strip them.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attribute, snapshot } from '../server/git/attribution';
@@ -33,7 +33,7 @@ async function smoke(id: HarnessId) {
   const adapter = ADAPTERS[id];
   const detection = await adapter.detect();
   console.log(`\n=== ${adapter.name}\ndetect:`, JSON.stringify(detection));
-  if (!detection.usable) return;
+  if (!detection.usable) { process.exitCode = 1; return; }
   const cwd = repo();
   try {
     const progress: string[] = [];
@@ -42,17 +42,23 @@ async function smoke(id: HarnessId) {
     const after = await snapshot(cwd);
     console.log('run:', JSON.stringify(summary(first), null, 1));
     console.log('progress:', JSON.stringify(progress));
-    console.log('hello.txt:', JSON.stringify(readFileSync(join(cwd, 'hello.txt'), 'utf8')));
+    const hello = join(cwd, 'hello.txt');
+    const content = existsSync(hello) ? readFileSync(hello, 'utf8') : undefined;
+    console.log('hello.txt:', content === undefined ? 'absent' : JSON.stringify(content));
+    if (first.status !== 'completed' || content !== 'hi\n') process.exitCode = 1;
     console.log('attribution:', JSON.stringify(await attribute({ id: 'smoke-1', harness: id, cwd, before, after, reported: first.filesTouched })));
-    if (id === 'claude' && first.sessionId && first.status === 'completed') {
-      const again = await adapter.run({ prompt: 'Append a second line with the word there to hello.txt. Reply in one short sentence.', cwd, resume: first.sessionId, ...MODELS[id] });
-      console.log('resume:', JSON.stringify(summary(again), null, 1));
-      console.log('hello.txt:', JSON.stringify(readFileSync(join(cwd, 'hello.txt'), 'utf8')));
-    }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
 }
 
 const wanted = (process.argv.slice(2).length ? process.argv.slice(2) : ['claude', 'codex', 'pi']) as HarnessId[];
-for (const id of wanted) await smoke(id);
+for (const id of new Set(wanted)) {
+  try { await smoke(id); }
+  catch (error) {
+    console.error(`${id} smoke failed:`, error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}
+
+process.exit(process.exitCode ?? 0);

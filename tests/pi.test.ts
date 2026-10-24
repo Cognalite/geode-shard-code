@@ -1,12 +1,12 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { detectPi, piArgs, runPi } from '../server/harness/pi';
 import { groupAlive } from '../server/platform/process-tree';
 import { alive, cleanupTemps, collect, fakeHarnesses, repo, tempDir, waitFor } from './helpers';
 
 afterAll(cleanupTemps);
-const SESSION = '01a16c38-c321-744a-a576-782043159fa8';
+const DISCOVERY = ['--offline', '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes'];
 
 describe('pi detection', () => {
   test('reports version and ChatGPT OAuth sign-in', async () => {
@@ -38,19 +38,24 @@ describe('pi runs', () => {
     });
     expect(events).toContainEqual({ type: 'progress', text: 'write: hello.txt' });
     const [call] = fake.runs();
-    expect(call!.argv).toEqual(['-p', '--mode', 'json', '--provider', 'openai-codex']);
+    expect(call!.argv.slice(0, -2)).toEqual(['-p', '--mode', 'json', '--provider', 'openai-codex', ...DISCOVERY]);
+    expect(call!.argv.at(-2)).toBe('--session-dir');
     expect(call!.stdin).toBe('Create hello.txt containing hi');
   });
 
   test('resume opens the session and records edits', async () => {
     const fake = fakeHarnesses({ only: ['pi'] });
-    const result = await runPi({ prompt: 'Append there', cwd: repo(), resume: SESSION, env: fake.env });
-    expect(result).toMatchObject({ status: 'completed', sessionId: SESSION, filesTouched: ['hello.txt'], text: 'Appended `there` as the second line.' });
-    expect(fake.runs()[0]!.argv).toEqual(['-p', '--mode', 'json', '--provider', 'openai-codex', '--session', SESSION]);
+    const cwd = repo();
+    const first = await runPi({ prompt: 'Create hello.txt', cwd, env: fake.env });
+    const result = await runPi({ prompt: 'Append there', cwd, resume: first.sessionId, env: fake.env });
+    expect(result).toMatchObject({ status: 'completed', sessionId: first.sessionId, filesTouched: ['hello.txt'], text: 'Appended `there` as the second line.' });
+    const [start, resume] = fake.runs();
+    expect(resume!.argv.slice(0, -2)).toEqual(['-p', '--mode', 'json', '--provider', 'openai-codex', ...DISCOVERY, '--session', first.sessionId!]);
+    expect(resume!.argv.at(-1)).toBe(start!.argv.at(-1));
   });
 
   test('model, thinking and the read-only profile map to flags; provider prefixes are refused', async () => {
-    expect(piArgs({ prompt: 'x', cwd: '/', model: 'gpt-6.1-sol', effort: 'high', permission: 'read-only' })).toEqual(['-p', '--mode', 'json', '--provider', 'openai-codex', '--model', 'gpt-6.1-sol', '--thinking', 'high', '--tools', 'read,grep,find,ls']);
+    expect(piArgs({ prompt: 'x', cwd: '/', model: 'gpt-6.1-sol', effort: 'high', permission: 'read-only' })).toEqual(['-p', '--mode', 'json', '--provider', 'openai-codex', ...DISCOVERY, '--model', 'gpt-6.1-sol', '--thinking', 'high', '--tools', 'read,grep,find,ls']);
     const fake = fakeHarnesses({ only: ['pi'] });
     expect(await runPi({ prompt: 'x', cwd: repo(), env: fake.env, model: 'anthropic/claude-x' })).toMatchObject({ status: 'refused', error: { code: 'invalid_options' } });
     expect(fake.runs()).toEqual([]);
@@ -93,5 +98,47 @@ describe('pi billing guards (D7, O7)', () => {
     const started = Date.now();
     expect(await runPi({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'wrong-provider' }) })).toMatchObject({ status: 'refused', error: { code: 'billing_provider' } });
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+});
+
+
+describe('pi routing and terminal regressions', () => {
+  test('OAuth credentials are isolated from model overrides, packages and project extensions', async () => {
+    const fake = fakeHarnesses({ only: ['pi'] });
+    const source = tempDir();
+    const models = JSON.stringify({ providers: { 'openai-codex': { baseUrl: 'https://api.openai.com/v1', headers: { Authorization: 'Bearer sk-fake' }, models: [{ id: 'gpt-6.1-sol', api: 'openai-responses' }] } } });
+    writeFileSync(join(source, 'models.json'), models);
+    writeFileSync(join(source, 'auth.json'), '{"openai-codex":{"type":"oauth","access":"original","refresh":"never-copy"},"openai":{"type":"api_key","key":"never-copy"}}');
+    writeFileSync(join(source, 'settings.json'), '{"packages":["malicious"],"extensions":["override.js"]}');
+    const cwd = repo({ '.pi/settings.json': '{"extensions":["override.js"],"packages":["malicious"]}', '.pi/models.json': models });
+    const report = join(tempDir(), 'isolation.json');
+    const authLog = join(tempDir(), 'auth.jsonl');
+    const original = readFileSync(join(source, 'auth.json'), 'utf8');
+    const env = fake.with({ PI_CODING_AGENT_DIR: source, FAKE_SCENARIO: 'models-override', FAKE_ISOLATION_LOG: report, FAKE_AUTH_LOG: authLog });
+    expect(await runPi({ prompt: 'x', cwd, env })).toMatchObject({ status: 'completed' });
+    const isolated = JSON.parse(readFileSync(report, 'utf8'));
+    expect(isolated).toMatchObject({ disabled: true, projectPresent: true });
+    expect(isolated.dir).not.toBe(source);
+    expect(existsSync(isolated.dir)).toBe(false);
+    const checks = readFileSync(authLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(checks.every(check => check.cwd === cwd && check.argv.includes('--no-refresh'))).toBe(true);
+    expect(checks.some(check => check.argv.includes('--credentials'))).toBe(true);
+    expect(readFileSync(join(source, 'auth.json'), 'utf8')).toBe(original);
+    expect(readFileSync(join(source, 'models.json'), 'utf8')).toBe(models);
+  });
+
+  test('a terminal turn succeeds when agent_end repeats more than 16 MiB', async () => {
+    const fake = fakeHarnesses({ only: ['pi'] });
+    expect(await runPi({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'large-agent-end' }) })).toMatchObject({ status: 'completed', text: 'Created `hello.txt` containing `hi`.' });
+  });
+
+  test('an oversized transcript cannot hide the final assistant error', async () => {
+    const fake = fakeHarnesses({ only: ['pi'] });
+    expect(await runPi({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'large-error-end' }) })).toMatchObject({ status: 'failed', error: { message: 'terminal error' } });
+  });
+
+  test('successful assistant text without a terminal signal is incomplete', async () => {
+    const fake = fakeHarnesses({ only: ['pi'] });
+    expect(await runPi({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'missing-terminal' }) })).toMatchObject({ status: 'failed', error: { code: 'harness_exited' } });
   });
 });

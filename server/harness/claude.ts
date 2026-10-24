@@ -7,12 +7,13 @@ import { EFFORTS, PERMISSION_PROFILES, type DetectOptions, type Detection, type 
 
 const NAME = 'Claude Code';
 const WRITE_TOOLS: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
+const SETTINGS_ARGS = ['--setting-sources', ''];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** CLI arguments for one run; the prompt goes to stdin. */
 export function claudeArgs(options: RunOptions, sessionId: string): string[] {
   const permission = options.permission || PERMISSION_PROFILES.claude[0];
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permission];
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permission, ...SETTINGS_ARGS];
   // Harness prompts are never bridged into Geode (D8): tighter profiles deny instead of waiting.
   if (permission !== 'bypassPermissions') args.push('--permission-prompts', 'none');
   if (options.model) args.push('--model', options.model);
@@ -30,7 +31,7 @@ function validate(options: RunOptions): RunError | undefined {
   if (!options.prompt.trim()) return { code: 'invalid_options', message: 'The delegation prompt is empty.' };
 }
 
-export async function detectClaude(options: DetectOptions = {}): Promise<Detection> {
+export async function detectClaude(options: DetectOptions & { cwd?: string } = {}): Promise<Detection> {
   const base = { harness: 'claude' as const, name: NAME };
   const env = scrubEnv('claude', options.env);
   let path: string;
@@ -40,19 +41,19 @@ export async function detectClaude(options: DetectOptions = {}): Promise<Detecti
     const version = await capture(path, ['--version'], { env, timeoutMs: 15_000, signal: options.signal });
     const parsed = /(\d+\.\d+\.\d+[\w.-]*)/.exec(version.stdout);
     if (version.code !== 0 || !parsed) return { ...base, installed: true, path, auth: { mode: 'unknown' }, usable: false, problem: `claude --version failed${version.timedOut ? ' (timed out)' : ''}.` };
-    const status = await capture(path, ['auth', 'status', '--json'], { env, timeoutMs: 20_000, signal: options.signal });
+    const status = await capture(path, [...SETTINGS_ARGS, 'auth', 'status', '--json'], { cwd: options.cwd, env, timeoutMs: 20_000, signal: options.signal });
     const auth = claudeAuth(status.stdout);
-    const usable = auth.mode === 'plan' || auth.mode === 'unknown';
+    const usable = status.code === 0 && auth.mode === 'plan';
     return {
       ...base, installed: true, path, version: parsed[1], auth, usable,
-      ...(usable ? {} : { problem: auth.mode === 'signed-out' ? 'Claude Code is not signed in. Run `claude auth login` with your Claude plan.' : `Claude Code is using ${auth.detail ?? 'API-key'} billing; Code Mode delegates only on your Claude plan.` }),
+      ...(usable ? {} : { problem: auth.mode === 'unknown' ? 'Claude Code plan sign-in could not be confirmed.' : auth.mode === 'signed-out' ? 'Claude Code is not signed in. Run `claude auth login` with your Claude plan.' : `Claude Code is using ${auth.detail ?? 'API-key'} billing; Code Mode delegates only on your Claude plan.` }),
     };
   } catch (error) {
     return { ...base, installed: true, path, auth: { mode: 'unknown' }, usable: false, problem: `Claude Code could not be checked: ${(error as Error).message}` };
   }
 }
 
-/** Maps `claude auth status --json` to an auth mode. The init event's `apiKeySource` stays the binding guard. */
+/** Maps `claude auth status --json` to an auth mode. Runs require this preflight and the init/overage stream guards. */
 export function claudeAuth(stdout: string): Detection['auth'] {
   let value: unknown;
   try { value = JSON.parse(stdout); } catch { return { mode: 'unknown', detail: 'unreadable auth status' }; }
@@ -60,15 +61,15 @@ export function claudeAuth(stdout: string): Detection['auth'] {
   if (value.loggedIn === false) return { mode: 'signed-out' };
   const provider = str(value.apiProvider), method = str(value.authMethod);
   if (provider && provider !== 'firstParty') return { mode: 'api-key', detail: provider };
-  if (method === 'claude.ai') return { mode: 'plan', ...(str(value.subscriptionType) ? { detail: str(value.subscriptionType) } : {}) };
-  if (method && /api.?key|console/i.test(method)) return { mode: 'api-key', detail: method };
+  if (value.loggedIn === true && provider === 'firstParty' && method === 'claude.ai' && (value.apiKeySource == null || value.apiKeySource === 'none')) return { mode: 'plan', ...(str(value.subscriptionType) ? { detail: str(value.subscriptionType) } : {}) };
+  if (method && /api.?key|console|helper/i.test(method)) return { mode: 'api-key', detail: method };
   return { mode: 'unknown', ...(method ? { detail: method } : {}) };
 }
 
 export async function runClaude(options: RunOptions): Promise<RunResult> {
   const invalid = validate(options);
   if (invalid) return refused('claude', options, invalid);
-  const detection = await detectClaude({ binaryPath: options.binaryPath, env: options.env, signal: options.signal });
+  const detection = await detectClaude({ binaryPath: options.binaryPath, env: options.env, signal: options.signal, cwd: options.cwd });
   if (options.signal?.aborted) return refused('claude', options, { code: 'cancelled', message: 'The delegation was stopped before it started.' });
   if (!detection.usable || !detection.path) return refused('claude', options, { code: detection.auth.mode === 'api-key' ? 'billing_api_key' : 'harness_unavailable', message: detection.problem ?? 'Claude Code is unavailable.' });
   const state = new RunState('claude', options);
@@ -84,7 +85,7 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
       if (type === 'system' && event.subtype === 'init') {
         initSeen = true;
         if (str(event.session_id)) state.session(str(event.session_id)!);
-        // D7: only a plan login reports `apiKeySource: "none"`.
+        // The preflight verifies stored plan auth; init must independently report no API key.
         if (event.apiKeySource === 'none') state.billing = 'Claude plan (init apiKeySource: none)';
         else {
           control.halt('refused', { code: 'billing_api_key', message: `Claude Code reported API-key billing (apiKeySource: ${JSON.stringify(event.apiKeySource ?? null)}); Code Mode delegates only on your Claude plan. Remove the API key or apiKeyHelper from its configuration.` });

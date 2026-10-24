@@ -92,7 +92,7 @@ export async function streamJsonl(command: string, args: string[], options: {
     halt(status, error) {
       if (halted || cancelled) return;
       halted = { status, error };
-      void tree.stop();
+      void tree.stop(500);
     },
   };
   let buffer = '', skipping = false;
@@ -121,7 +121,7 @@ export async function streamJsonl(command: string, args: string[], options: {
   tree.child.stderr!.setEncoding('utf8').on('data', (chunk: string) => stderr.push(chunk));
   tree.child.stdin!.on('error', () => {});
   tree.child.stdin!.end(options.stdin);
-  const abort = () => { if (!halted) cancelled = true; void tree.stop(); };
+  const abort = () => { if (!halted) cancelled = true; void tree.stop(500); };
   options.signal?.addEventListener('abort', abort, { once: true });
   if (options.signal?.aborted) abort();
   try {

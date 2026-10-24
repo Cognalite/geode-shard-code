@@ -9,7 +9,14 @@ const ANTHROPIC_ROUTES = [
   'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_BASE_URL', 'ANTHROPIC_FOUNDRY_RESOURCE',
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH', 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
-  'AWS_BEARER_TOKEN_BEDROCK',
+  'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_UNIX_SOCKET',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY',
+  'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_CUSTOM_OAUTH_URL',
+  'CLAUDE_CODE_HOST_AUTH_ENV_VAR', 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', 'CLAUDE_CODE_HOST_CREDS_FILE',
+  'CLAUDE_CODE_REMOTE_TOOLS_PIN_STORED_LOGIN', '_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL',
+  'USE_LOCAL_OAUTH', 'USE_STAGING_OAUTH', 'CLAUDE_LOCAL_OAUTH_API_BASE', 'CLAUDE_LOCAL_OAUTH_APPS_BASE',
+  'CLAUDE_LOCAL_OAUTH_CONSOLE_BASE', 'CLAUDE_BG_AUTH_SNAPSHOT_PATH',
+  'CLAUDE_CODE_ENVIRONMENT_KIND', 'CLAUDE_CODE_SIMPLE',
 ];
 /** Markers an enclosing Claude Code session sets; a delegation is a fresh top-level session. */
 const CLAUDE_SESSION_MARKERS = [
@@ -35,10 +42,12 @@ export function scrubEnv(harness: HarnessId, base: Record<string, string | undef
   const strip = new Set(STRIPPED_VARIABLES[harness].map(name => name.toUpperCase()));
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(base)) {
-    if (value === undefined || strip.has(name.toUpperCase())) continue;
+    if (value === undefined || strip.has(name.toUpperCase()) || (harness === 'claude' && /^(ANTHROPIC_|CLAUDE_CODE_(?:USE_|SKIP_.*_AUTH|OAUTH_|HOST_AUTH_))/.test(name.toUpperCase()))) continue;
     env[name] = value;
   }
   // Headless children never prompt in a terminal.
   env.NO_COLOR = '1';
+  // The installed CLI filters settings routing/helpers while retaining its stored Claude login.
+  if (harness === 'claude') env.CLAUDE_CODE_REMOTE_TOOLS_PIN_STORED_LOGIN = '1';
   return env;
 }
