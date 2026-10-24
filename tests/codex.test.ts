@@ -3,11 +3,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexArgs, codexPlanUsage, detectCodex, runCodex } from '../server/harness/codex';
 import { groupAlive } from '../server/platform/process-tree';
+import type { RateLimitReport } from '../server/harness/types';
 import { alive, cleanupTemps, collect, fakeHarnesses, repo, tempDir, waitFor } from './helpers';
 
 afterAll(cleanupTemps);
 const THREAD = '01a16c36-ffbb-7ed3-8971-18fb9738d57f';
-const PLAN = [{ harness: 'codex', window: 'primary', windowMinutes: 10080, usedPercent: 48, resetsAt: 1793382069, status: 'allowed' }];
+const PLAN: RateLimitReport[] = [{ harness: 'codex', window: 'primary', windowMinutes: 10080, usedPercent: 48, resetsAt: 1793382069, status: 'allowed' }];
 
 describe('Codex detection', () => {
   test('reports version and ChatGPT sign-in from stderr', async () => {
