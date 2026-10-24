@@ -1,7 +1,7 @@
 // Delegation attribution (D4): snapshot the working tree before and after a delegation and
 // combine the difference with the files the harness reported, so each change names its delegation.
-import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { git, type GitOptions } from './exec';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { git, runGit, type GitOptions } from './exec';
 import { status } from './service';
 
 type Signal = Pick<GitOptions, 'signal'>;
@@ -14,11 +14,20 @@ export const DELETED = 'deleted';
 export async function snapshot(folder: string, options: Signal = {}): Promise<Snapshot> {
   const current = await status(folder, options);
   const files: Record<string, string> = {};
-  const present = current.files.filter(file => file.status !== 'deleted');
-  for (const file of current.files) if (file.status === 'deleted') files[file.path] = DELETED;
+  const present: string[] = [];
+  for (const file of current.files) {
+    if (file.status === 'deleted') files[file.path] = DELETED;
+    // A submodule's own state is its commit; contents inside it are another repository's business.
+    else if (file.submodule) files[file.path] = `submodule:${(await runGit(join(current.root, file.path), ['rev-parse', 'HEAD'], options)).stdout.trim()}`;
+    else present.push(file.path);
+  }
   if (present.length) {
-    const hashes = (await git(current.root, ['hash-object', '--stdin-paths'], { ...options, stdin: `${present.map(file => file.path).join('\n')}\n` })).split('\n');
-    present.forEach((file, index) => { files[file.path] = hashes[index]?.trim() || 'unreadable'; });
+    const batch = await runGit(current.root, ['hash-object', '--stdin-paths'], { ...options, stdin: `${present.join('\n')}\n` });
+    const hashes = batch.code === 0 ? batch.stdout.split('\n') : [];
+    for (const [index, path] of present.entries()) {
+      // A file that vanished or cannot be read mid-run fails the batch; hash the rest one by one.
+      files[path] = hashes[index]?.trim() || (await runGit(current.root, ['hash-object', '--', path], options)).stdout.trim() || 'unreadable';
+    }
   }
   return { root: current.root, head: current.head, files };
 }

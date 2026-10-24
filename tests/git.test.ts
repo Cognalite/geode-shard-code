@@ -241,3 +241,19 @@ describe('same-folder collisions (O6)', () => {
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
   });
 });
+
+describe('attribution edge cases', () => {
+  test('submodules are fingerprinted by their commit, not hashed as files', async () => {
+    const inner = repo({ 'lib.txt': 'v1\n' });
+    const outer = repo();
+    git(outer, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'vendor/lib');
+    git(outer, 'commit', '-q', '-m', 'add submodule');
+    const before = await snapshot(outer);
+    writeFileSync(join(outer, 'vendor/lib/lib.txt'), 'v2\n');
+    git(join(outer, 'vendor/lib'), 'commit', '-q', '-am', 'bump');
+    const after = await snapshot(outer);
+    expect(after.files['vendor/lib']).toMatch(/^submodule:[0-9a-f]{40}$/);
+    const changes = await attribute({ id: 's', harness: 'claude', cwd: outer, before, after, reported: [] });
+    expect(changes.files.map(file => file.path)).toEqual(['vendor/lib']);
+  });
+});

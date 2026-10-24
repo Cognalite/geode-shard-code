@@ -120,7 +120,7 @@ export async function runCodex(options: RunOptions): Promise<RunResult> {
   });
   const result = settle(state, outcome, decided, NAME);
   // Plan windows are not in the exec stream; ask the CLI once after the run (best effort).
-  if (result.status !== 'refused') {
+  if (result.status !== 'refused' && result.status !== 'cancelled') {
     const reports = await codexPlanUsage({ binaryPath: detection.path, env: options.env }).catch(() => []);
     if (reports.length) result.rateLimits = reports;
   }

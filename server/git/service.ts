@@ -16,6 +16,8 @@ export type ChangedFile = {
   additions: number;
   deletions: number;
   binary: boolean;
+  /** A submodule whose checked-out commit or contents changed. */
+  submodule?: boolean;
 };
 
 export type GitStatus = {
@@ -83,7 +85,7 @@ export async function status(folder: string, options: Signal = {}): Promise<GitS
     const xy = parts[1]!, path = parts.slice(kind === '1' ? 8 : 10).join(' ');
     const [x, y] = [xy[0]!, xy[1]!];
     const fileStatus: FileStatus = kind === 'u' ? 'conflicted' : x === 'A' ? 'added' : x === 'D' || y === 'D' ? 'deleted' : x === 'T' || y === 'T' ? 'type-changed' : 'modified';
-    files.set(path, { path, status: fileStatus, staged: x !== '.', additions: 0, deletions: 0, binary: false });
+    files.set(path, { path, status: fileStatus, staged: x !== '.', additions: 0, deletions: 0, binary: false, ...(parts[2]!.startsWith('S') ? { submodule: true } : {}) });
   }
   if (files.size) {
     const numstat = await git(root, ['diff', result.head ?? EMPTY_TREE, '--numstat', '-z', '--no-renames', '--no-color', '--no-ext-diff', '--'], options);
