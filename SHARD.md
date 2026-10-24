@@ -79,7 +79,7 @@ and stop the CLI's whole process tree. The model's `delegation_stop` and the Del
 stop the same process; their job result records that stop. Changes already made remain in place.
 On restart, Code Mode reconciles its ledger with core jobs before the first admitted route, tool
 or context call (the jobs API becomes available after activation), marks unknown outcomes interrupted,
-releases collision reservations and never replays work.
+restores saved sessions for explicit follow-ups, releases collision reservations and never replays work.
 
 Terminal ledger values fit the 64 KiB state limit by serialized UTF-8 bytes. If detailed persistence
 fails, a compact terminal record is written and the failure is logged and included in the result.

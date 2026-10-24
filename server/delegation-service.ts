@@ -141,7 +141,16 @@ export class DelegationService {
       if (record?.jobId) known.add(record.jobId);
       if (record?.status !== 'running' || this.live.has(record.id)) continue;
       const job = record.jobId && jobs ? byId.get(record.jobId) ?? await jobs.get(record.jobId, signal) : null;
-      await this.save(reconciled(record, job), signal);
+      const recovered = reconciled(record, job);
+      if (recovered.sessionId) {
+        const key = this.sessionKey(recovered.chatId, recovered.harness, recovered.folder);
+        const previous = await this.kv.get(key, signal) as { at?: number } | null;
+        // A stale running record must not replace a session from a later delegation.
+        if (!previous?.at || previous.at <= recovered.startedAt) {
+          await this.kv.set(key, { sessionId: recovered.sessionId, at: recovered.startedAt }, signal);
+        }
+      }
+      await this.save(recovered, signal);
       if (job?.status === 'running') await jobs!.complete(job.id, { text: LOST_TEXT, error: true }, signal);
       count++;
     }

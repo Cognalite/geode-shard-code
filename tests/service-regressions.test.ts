@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { fakeJobs } from './jobs-helper';
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -117,3 +119,33 @@ test('Stop during Codex usage settles the ledger and releases the folder before 
     expect((await next.settled).status).toBe('completed');
   } finally { await service.stopAll(); await started.settled; }
 }, 25_000);
+
+
+for (const prior of ['missing', 'older', 'newer', 'job-result'] as const) {
+  test(`recovery restores resumable sessions without replay (${prior}) (R5.4)`, async () => {
+    const dir = repo(), kv = memoryKV(), jobs = fakeJobs('c');
+    const { id: jobId } = await jobs.api.start({ title: 'Interrupted' });
+    const job = jobs.records.get(jobId)!;
+    job.status = prior === 'job-result' ? 'completed' : 'interrupted';
+    if (prior === 'job-result') job.result = { text: 'Done', data: { status: 'completed', sessionId: 'result-session' } };
+    const key = `session:c:claude:${createHash('sha256').update(dir).digest('hex').slice(0, 16)}`;
+    if (prior === 'older' || prior === 'newer') await kv.set(key, { sessionId: `${prior}-session`, at: prior === 'older' ? 10 : 30 });
+    await kv.set('delegation:dabcdef0001', {
+      id: 'dabcdef0001', jobId, chatId: 'c', harness: 'claude', title: 'Interrupted', task: 'old task',
+      folder: dir, root: dir, status: 'running', startedAt: 20, sessionId: 'persisted-session',
+    });
+    const resumed: (string | undefined)[] = [];
+    const fakeAdapters = adapters(async options => { resumed.push(options.resume); return result(); });
+    const recovered = new DelegationService(kv, { adapters: fakeAdapters });
+    expect(await recovered.recover(jobs.api)).toBe(1);
+    expect(resumed).toEqual([]);
+    expect((await recovered.get('dabcdef0001'))?.status).toBe(prior === 'job-result' ? 'completed' : 'interrupted');
+    // Another service instance proves recovery saved the lookup durably.
+    const service = new DelegationService(kv, { adapters: fakeAdapters });
+    const request = { chatId: 'c', chatFolder: dir, task: 'follow-up', title: 'Continue' };
+    await (await service.start(request, defaultSettings(), detections)).settled;
+    expect(resumed).toEqual([prior === 'newer' ? 'newer-session' : prior === 'job-result' ? 'result-session' : 'persisted-session']);
+    await (await service.start({ ...request, newSession: true }, defaultSettings(), detections)).settled;
+    expect(resumed[1]).toBeUndefined();
+  });
+}
