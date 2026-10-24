@@ -3,6 +3,7 @@
 import { realpath } from 'node:fs/promises';
 import { repositoryRoot } from './git/service';
 import { HARNESS_NAMES, type HarnessId } from './harness/types';
+import { CodeError } from './errors';
 
 export type RunningDelegation = { id: string; harness: HarnessId; title: string; folder: string; startedAt: number };
 
@@ -21,10 +22,12 @@ export async function folderKey(folder: string): Promise<string> {
 
 export class FolderLocks {
   private readonly held = new Map<string, RunningDelegation>();
+  private readonly cleaning = new Set<string>();
 
   /** Claims `folder` for `delegation`; returns the release function. Throws FolderBusyError when taken. */
   async acquire(delegation: RunningDelegation): Promise<() => void> {
     const key = await folderKey(delegation.folder);
+    if (this.cleaning.has(key)) throw new CodeError('folder_busy', `The worktree ${key} is being cleaned up. Choose another worktree or retry once cleanup finishes.`, 409);
     const running = this.held.get(key);
     if (running && running.id !== delegation.id) throw new FolderBusyError(running, key);
     this.held.set(key, delegation);
@@ -37,4 +40,11 @@ export class FolderLocks {
   }
 
   running(): RunningDelegation[] { return [...this.held.values()]; }
+
+  /** Worktree list paths are canonical roots, including missing folders that cannot be realpathed. */
+  reserveCleanup(path: string): (() => void) | undefined {
+    if (this.held.has(path) || this.cleaning.has(path)) return;
+    this.cleaning.add(path);
+    return () => { this.cleaning.delete(path); };
+  }
 }

@@ -163,16 +163,16 @@ export async function handleRoute(request: RouteRequest, deps: RouteDeps, signal
       if (!checked.ok) return Response.json({ error: 'Some Code settings need attention.', code: 'invalid_settings', fields: checked.errors }, { status: 400 });
       // The form names the revision it edited (`?base=`), so values stored after it loaded are never overwritten unseen.
       return await saveSettings(deps.kv, async () => {
-      signal?.throwIfAborted();
-      const base = query.get('base');
-      if (base && base !== settingsRevision(await readSettings(deps.kv, signal))) {
-        return Response.json({ error: 'These settings changed elsewhere. Reload them, then save again.', code: 'shard_settings_changed' }, { status: 409 });
-      }
-      await deps.kv.set(SETTINGS_KEY, checked.value as unknown as Json, signal);
-      deps.harnesses.clear();
-      const revision = settingsRevision(checked.value);
-      deps.emit('settings', { revision });
-      return Response.json(checked.value, { headers: { [REVISION_HEADER]: revision } });
+        signal?.throwIfAborted();
+        const base = query.get('base');
+        if (base && base !== settingsRevision(await readSettings(deps.kv, signal))) {
+          return Response.json({ error: 'These settings changed elsewhere. Reload them, then save again.', code: 'shard_settings_changed' }, { status: 409 });
+        }
+        await deps.kv.set(SETTINGS_KEY, checked.value as unknown as Json, signal);
+        deps.harnesses.clear();
+        const revision = settingsRevision(checked.value);
+        deps.emit('settings', { revision });
+        return Response.json(checked.value, { headers: { [REVISION_HEADER]: revision } });
       });
     }
     if (path === '/harnesses') {
@@ -218,7 +218,7 @@ export async function handleRoute(request: RouteRequest, deps: RouteDeps, signal
         files: current.files.map(file => {
           const by = attribution[file.path];
           const record = by ? records.get(by.delegationId) : undefined;
-          return { ...file, ...(by ? { delegation: { id: by.delegationId, harness: by.harness, title: record?.title ?? by.delegationId, changedSince: by.changedSince } } : {}) };
+          return { ...file, ...(by ? { delegation: { id: by.delegationId, harness: by.harness, title: record?.title ?? by.delegationId, changedSince: by.changedSince, confidence: by.confidence } } : {}) };
         }),
         running: running.map(item => ({ id: item.id, title: item.title, harness: item.harness })),
       });

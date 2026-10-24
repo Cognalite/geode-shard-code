@@ -9,11 +9,12 @@
 import type { Json, ShardContext } from '@geode/shard-sdk/server';
 import { describeDelegation, toJobUsage, type DelegationRecord, type Observer, type Started } from './delegation-service';
 import { HARNESS_NAMES, type HarnessId } from './harness/types';
+import { CodeError } from './errors';
 
 export type Jobs = ShardContext['jobs'];
 
 /** Card data while running (core bound: 4 KiB). */
-export type DelegationProgressData = { delegationId: string; harness: HarnessId; phase: 'starting' | 'working'; files: number; elapsedMs: number };
+export type DelegationProgressData = { delegationId: string; harness: HarnessId; phase: 'starting' | 'working'; filesTouched: number; elapsedMs: number };
 
 /** Completion data (core bound: 16 KiB). */
 export type DelegationJobData = {
@@ -22,8 +23,9 @@ export type DelegationJobData = {
   status: DelegationRecord['status'];
   usage: ReturnType<typeof toJobUsage>;
   rateLimits?: { window: string; usedPercent?: number; resetsAt?: number; usingOverage?: boolean }[];
-  filesTouched: { path: string; source: 'harness' | 'git' | 'both' }[];
+  filesTouched: { path: string; source: 'harness' | 'git' | 'both'; confidence: 'reported' | 'observed' }[];
   filesMore?: number;
+  truncated?: boolean;
   error?: { code: string; resetsAt?: number };
   durationMs: number;
 };
@@ -52,7 +54,7 @@ export function jobDetail(record: DelegationRecord): string {
 }
 
 export function progressData(record: DelegationRecord, at = Date.now()): DelegationProgressData {
-  return { delegationId: record.id, harness: record.harness, phase: record.sessionId ? 'working' : 'starting', files: record.filesSoFar ?? 0, elapsedMs: Math.max(0, at - record.startedAt) };
+  return { delegationId: record.id, harness: record.harness, phase: record.sessionId ? 'working' : 'starting', filesTouched: record.filesSoFar ?? 0, elapsedMs: Math.max(0, at - record.startedAt) };
 }
 
 export function progressText(record: DelegationRecord): string {
@@ -63,8 +65,8 @@ export function progressText(record: DelegationRecord): string {
 /** The job's structured result, trimmed (file list first) to stay inside the completion bound. */
 export function completionData(record: DelegationRecord): DelegationJobData {
   const files: DelegationJobData['filesTouched'] = record.changes
-    ? record.changes.files.map(file => ({ path: file.path, source: file.source }))
-    : (record.filesTouched ?? []).map(path => ({ path, source: 'harness' as const }));
+    ? record.changes.files.map(file => ({ path: file.path, source: file.source, confidence: file.source === 'git' ? 'observed' : 'reported' }))
+    : (record.filesTouched ?? []).map(path => ({ path, source: 'harness' as const, confidence: 'reported' as const }));
   const extra = record.changes?.more ?? 0;
   const data: DelegationJobData = {
     delegationId: record.id, harness: record.harness, model: record.model ?? '', effort: record.effort ?? '',
@@ -81,7 +83,19 @@ export function completionData(record: DelegationRecord): DelegationJobData {
     data.filesTouched = data.filesTouched.slice(0, data.filesTouched.length - drop);
     data.filesMore = (data.filesMore ?? 0) + drop;
   }
-  if (data.folder.length > 4_096) data.folder = data.folder.slice(0, 4_096);
+  // Metadata can itself be large (Unicode paths and external session ids). Keep the complete JSON inside the SDK bound.
+  let limit = 1024;
+  while (bytes(data) > MAX_COMPLETION_DATA) {
+    data.truncated = true;
+    data.folder = data.folder.slice(0, limit);
+    data.model = data.model.slice(0, limit);
+    data.effort = data.effort.slice(0, limit);
+    if (data.sessionId) data.sessionId = data.sessionId.slice(0, limit);
+    if (data.worktree) data.worktree = { path: data.worktree.path.slice(0, limit), branch: data.worktree.branch?.slice(0, limit) ?? null };
+    if (data.rateLimits) data.rateLimits = data.rateLimits.slice(-8).map(report => ({ ...report, window: report.window.slice(0, limit) }));
+    if (data.error) data.error.code = data.error.code.slice(0, limit);
+    limit = Math.floor(limit / 2);
+  }
   return data;
 }
 
@@ -107,17 +121,20 @@ export function jobHandOff(jobs: () => Jobs, log: (message: string, data?: Json)
         jobId = (await jobs().start(start)).id;
         return jobId;
       },
+      async beforeRun() {
+        if (!jobId || (await jobs().get(jobId))?.status !== 'running') throw new CodeError('cancelled', 'The delegation job stopped before the harness started.', 409);
+      },
       progress(record) {
         latest = record;
         if (timer || done) return;
         timer = setTimeout(send, Math.max(0, PROGRESS_INTERVAL_MS - (Date.now() - sentAt)));
       },
-      settled(record) {
+      async settled(record) {
         done = true;
         if (timer) clearTimeout(timer);
         if (!jobId) return;
         const id = jobId;
-        jobs().complete(id, { text: describeDelegation(record), error: record.status !== 'completed', data: json(completionData(record)) }).catch(error => {
+        await jobs().complete(id, { text: describeDelegation(record), error: record.status !== 'completed', data: json(completionData(record)) }).catch(error => {
           // Stop and withdrawal settle the job in Geode first; anything else is worth a log line.
           if ((error as { code?: string })?.code !== 'job_settled') log('Could not complete the delegation job.', { jobId: id, delegationId: record.id, error: error instanceof Error ? error.message : String(error) });
         });

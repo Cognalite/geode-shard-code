@@ -10,8 +10,8 @@ import { codeTools } from './tools';
 let context: ShardContext;
 const kv = stateKV(() => context.state);
 const harnesses = new HarnessStatusCache();
-const delegations = new DelegationService(kv, { emit: (name, data) => { void context?.ui.emit(name, data).catch(() => {}); } });
 const log = (message: string, data?: Json) => { void context?.activity.log('warn', message, data).catch(() => {}); };
+const delegations = new DelegationService(kv, { log, emit: (name, data) => { void context?.ui.emit(name, data).catch(() => {}); } });
 
 /** A visible chat's working folder. Owner routes never take a path from the client. */
 async function chatFolder(chatId: string, signal?: AbortSignal): Promise<string> {

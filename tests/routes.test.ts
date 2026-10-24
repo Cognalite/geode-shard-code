@@ -53,16 +53,18 @@ describe('git routes are bound to the chat folder', () => {
   });
 
   test('summary attributes changed files to the delegation that made them', async () => {
-    const { call, delegations, dir } = setup({ FAKE_WRITE: 'hello.txt=hi\\n' });
+    const { call, delegations, dir } = setup({ FAKE_WRITE: 'hello.txt=hi\\n;owner-during.txt=owner\\n' });
     writeFileSync(join(dir, 'README.md'), 'owner\n');
     const done = await (await delegations.start({ chatId: 'mine', chatFolder: dir, task: 'hello', title: 'Hello file' }, defaultSettings(), detections)).settled;
     const summary = (await call('GET', '/git?chat=mine')).body;
-    expect(summary.files.map((file: any) => [file.path, file.delegation?.title ?? null])).toEqual([['hello.txt', 'Hello file'], ['README.md', null]]);
+    expect(summary.files.map((file: any) => [file.path, file.delegation?.title ?? null])).toEqual([['hello.txt', 'Hello file'], ['owner-during.txt', 'Hello file'], ['README.md', null]]);
+    expect(summary.files.find((file: any) => file.path === 'owner-during.txt').delegation.confidence).toBe('observed');
+    expect(summary.files.find((file: any) => file.path === 'hello.txt').delegation.confidence).toBe('reported');
     writeFileSync(join(dir, 'hello.txt'), 'edited\n');
     const again = (await call('GET', '/git?chat=mine')).body;
-    expect(again.files.find((file: any) => file.path === 'hello.txt').delegation).toEqual({ id: done.id, harness: 'claude', title: 'Hello file', changedSince: true });
+    expect(again.files.find((file: any) => file.path === 'hello.txt').delegation).toEqual({ id: done.id, harness: 'claude', title: 'Hello file', changedSince: true, confidence: 'reported' });
     const list = (await call('GET', '/delegations?chat=mine')).body.delegations;
-    expect(list).toEqual([expect.objectContaining({ id: done.id, status: 'completed', files: 1, title: 'Hello file' })]);
+    expect(list).toEqual([expect.objectContaining({ id: done.id, status: 'completed', files: 2, title: 'Hello file' })]);
     expect(list[0]).not.toHaveProperty('task');
   });
 

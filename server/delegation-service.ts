@@ -73,8 +73,10 @@ export type Observer = {
    * the id of the job that carries the delegation. A throw refuses the delegation (nothing runs).
    */
   attach?(record: DelegationRecord): Promise<string | undefined>;
+  /** Check that the attached job is still running immediately before spawning the harness. */
+  beforeRun?(): Promise<void>;
   progress?(record: DelegationRecord): void;
-  settled?(record: DelegationRecord): void;
+  settled?(record: DelegationRecord): void | Promise<void>;
 };
 
 /** The parts of `context.jobs` the service reads to reconcile its ledger on start. */
@@ -109,6 +111,8 @@ const json = (value: unknown) => value as Json;
 export class DelegationService {
   readonly locks = new FolderLocks();
   private readonly live = new Map<string, { delegation: Delegation; record: DelegationRecord; reason?: StopReason }>();
+  private readonly writes = new Map<string, Promise<void>>();
+  private readonly unsaved = new Map<string, DelegationRecord>();
 
   constructor(private readonly kv: KV, private readonly options: {
     adapters?: Record<HarnessId, HarnessAdapter>;
@@ -116,6 +120,7 @@ export class DelegationService {
     emit?(name: string, data: Json): void;
     /** Base environment for harness children (tests). */
     env?: Record<string, string | undefined>;
+    log?(message: string, data?: Json): void;
   } = {}) {}
 
   /**
@@ -128,19 +133,21 @@ export class DelegationService {
   async recover(jobs?: JobsReader, signal?: AbortSignal): Promise<number> {
     let count = 0;
     const known = new Set<string>();
+    const listed = jobs ? await jobs.list(undefined, signal) : [];
+    const byId = new Map(listed.map(job => [job.id, job]));
     for (const { value } of await this.kv.list(RECORD, signal)) {
       const record = value as DelegationRecord;
       if (record?.jobId) known.add(record.jobId);
       if (record?.status !== 'running' || this.live.has(record.id)) continue;
-      const job = record.jobId && jobs ? await jobs.get(record.jobId, signal).catch(() => null) : null;
+      const job = record.jobId && jobs ? byId.get(record.jobId) ?? await jobs.get(record.jobId, signal) : null;
       await this.save(reconciled(record, job), signal);
-      if (job?.status === 'running') await jobs!.complete(job.id, { text: LOST_TEXT, error: true }, signal).catch(() => {});
+      if (job?.status === 'running') await jobs!.complete(job.id, { text: LOST_TEXT, error: true }, signal);
       count++;
     }
     if (jobs) {
-      for (const job of await jobs.list(undefined, signal).catch(() => [] as ShardJob[])) {
+      for (const job of listed) {
         if (job.status !== 'running' || known.has(job.id) || [...this.live.values()].some(live => live.record.jobId === job.id)) continue;
-        await jobs.complete(job.id, { text: LOST_TEXT, error: true }, signal).catch(() => {});
+        await jobs.complete(job.id, { text: LOST_TEXT, error: true }, signal);
         count++;
       }
     }
@@ -151,17 +158,22 @@ export class DelegationService {
     if (!/^d[a-z0-9]{6,32}$/.test(id)) return null;
     const live = this.live.get(id);
     if (live) return structuredClone(live.record);
+    if (this.unsaved.has(id)) return structuredClone(this.unsaved.get(id)!);
     return (await this.kv.get(`${RECORD}${id}`, signal) as DelegationRecord | null) ?? null;
   }
 
   /** Newest first. */
   async list(filter: { chatId?: string; root?: string } = {}, signal?: AbortSignal): Promise<DelegationRecord[]> {
     const stored = (await this.kv.list(RECORD, signal)).map(entry => entry.value as DelegationRecord).filter(Boolean);
-    const merged = stored.map(record => this.live.get(record.id)?.record ?? record);
+    const merged = stored.map(record => this.live.get(record.id)?.record ?? this.unsaved.get(record.id) ?? record);
     return merged.filter(record => (!filter.chatId || record.chatId === filter.chatId) && (!filter.root || record.root === filter.root)).reverse().map(record => structuredClone(record));
   }
 
   running(): RunningDelegation[] { return this.locks.running(); }
+
+  cleanup(folder: string, branchPrefix: string, signal?: AbortSignal) {
+    return cleanupWorktrees(folder, { branchPrefix }, { signal, reserve: path => this.locks.reserveCleanup(path) });
+  }
 
   /** Settled delegations attributed in `root`, oldest first, for the diff widget. */
   async ledger(root: string, signal?: AbortSignal): Promise<DelegationChanges[]> {
@@ -225,7 +237,7 @@ export class DelegationService {
     const place = await this.folder(request, settings, id, title, signal);
     const running: RunningDelegation = { id, harness, title, folder: place.folder, startedAt: now() };
     const release = await this.locks.acquire(running).catch(async error => { await place.undo(); throw error; });
-    let before: Snapshot | undefined, resume: string | undefined, record: DelegationRecord;
+    let before: Snapshot | undefined, resume: string | undefined, record!: DelegationRecord;
     try {
       const root = await repositoryRoot(place.folder, { signal });
       if (root) before = await snapshot(place.folder, { signal });
@@ -243,7 +255,13 @@ export class DelegationService {
       const jobId = await observer.attach?.(structuredClone(record));
       if (jobId) record.jobId = jobId;
       await this.save(record, signal);
+      signal?.throwIfAborted();
+      await observer.beforeRun?.();
     } catch (error) {
+      if (record) {
+        const failed: DelegationRecord = { ...record, status: 'cancelled', endedAt: now(), error: { code: 'start_failed', message: error instanceof Error ? error.message : String(error) } };
+        await this.save(failed).catch(failure => this.log('Could not persist the refused start.', id, failure));
+      }
       release();
       await place.undo();
       throw error;
@@ -252,7 +270,7 @@ export class DelegationService {
     const persistProgress = () => {
       writeTimer = undefined;
       lastWrite = now();
-      if (this.live.has(id)) void this.save(record).catch(() => {});
+      if (this.live.has(id)) void this.save(record).catch(error => this.log('Could not persist delegation progress.', id, error));
     };
     const files = new Set<string>();
     const delegation = startDelegation(harness, {
@@ -276,14 +294,26 @@ export class DelegationService {
     this.emit({ id, chatId: request.chatId, status: 'running' });
     const settled = delegation.result.then(async result => {
       if (writeTimer) clearTimeout(writeTimer);
-      const final = await this.finish(record, result, before, settings, request, this.live.get(id)?.reason).catch((error): DelegationRecord => ({
+      let final = await this.finish(record, result, before, settings, request, this.live.get(id)?.reason).catch((error): DelegationRecord => ({
         ...record, status: 'failed', endedAt: now(), error: { code: 'record_failed', message: `The delegation finished but its record could not be completed: ${error instanceof Error ? error.message : String(error)}` },
       }));
+      final = boundedRecord(final);
+      try { await this.save(final); }
+      catch (error) {
+        this.log('Could not persist the detailed delegation result; saving a compact terminal record.', id, error);
+        final = compactRecord(final, `Detailed result persistence failed: ${error instanceof Error ? error.message : String(error)}`);
+        try { await this.save(final); }
+        catch (fallbackError) {
+          this.log('Could not persist the compact terminal delegation record.', id, fallbackError);
+          this.unsaved.set(id, final);
+          if (this.unsaved.size > KEEP_RECORDS) this.unsaved.delete(this.unsaved.keys().next().value!);
+        }
+      }
       this.live.delete(id);
       release();
-      await this.save(final).catch(() => {});
       this.emit({ id, chatId: request.chatId, status: final.status });
-      try { observer.settled?.(structuredClone(final)); } catch { /* observers never break a run */ }
+      try { await observer.settled?.(structuredClone(final)); }
+      catch (error) { this.log('Could not deliver the delegation outcome.', id, error); }
       return structuredClone(final);
     });
     this.settling.add(settled);
@@ -318,7 +348,7 @@ export class DelegationService {
       }
     }
     if (settings.worktrees.autoCleanup && record.root) {
-      await cleanupWorktrees(request.chatFolder, { branchPrefix: settings.worktrees.branchPrefix }).catch(() => {});
+      await this.cleanup(request.chatFolder, settings.worktrees.branchPrefix).catch(() => {});
     }
     return final;
   }
@@ -361,10 +391,23 @@ export class DelegationService {
   }
 
   private async save(record: DelegationRecord, signal?: AbortSignal) {
-    await this.kv.set(`${RECORD}${record.id}`, json(record), signal);
+    // Snapshot before queueing so a late progress write cannot overwrite terminal state.
+    const value = boundedRecord(record);
+    const pending = (this.writes.get(record.id) ?? Promise.resolve()).catch(() => {}).then(() => this.kv.set(`${RECORD}${record.id}`, json(value), signal));
+    this.writes.set(record.id, pending);
+    try { await pending; }
+    finally { if (this.writes.get(record.id) === pending) this.writes.delete(record.id); }
     if (record.status === 'running') return;
-    const all = await this.kv.list(RECORD, signal);
-    for (const { key } of all.slice(0, Math.max(0, all.length - KEEP_RECORDS))) if (!this.live.has(key.slice(RECORD.length))) await this.kv.delete(key, signal);
+    try {
+      const all = await this.kv.list(RECORD, signal);
+      for (const { key } of all.slice(0, Math.max(0, all.length - KEEP_RECORDS))) if (!this.live.has(key.slice(RECORD.length))) await this.kv.delete(key, signal);
+    } catch (error) { this.log('Could not prune old delegation records.', record.id, error); }
+  }
+
+  private log(message: string, id: string, error: unknown) {
+    const data = { delegationId: id, error: error instanceof Error ? error.message : String(error) };
+    if (this.options.log) this.options.log(message, data);
+    else console.warn(message, data);
   }
 
   private emit(data: { id: string; chatId: string; status: DelegationStatus }) {
@@ -373,6 +416,35 @@ export class DelegationService {
 }
 
 const LOST_TEXT = 'Code Mode restarted while this delegation was running; its outcome is unknown and it was not restarted.';
+
+/** State values are limited by serialized UTF-8 bytes, not characters or file counts. */
+export function boundedRecord(record: DelegationRecord): DelegationRecord {
+  const value = structuredClone(record);
+  const oversized = () => Buffer.byteLength(JSON.stringify(value), 'utf8') > 64 * 1024;
+  while (oversized() && value.changes?.files.length) {
+    value.changes.files.pop();
+    value.changes.more = (value.changes.more ?? 0) + 1;
+  }
+  while (oversized() && value.filesTouched?.length) value.filesTouched.pop();
+  while (oversized() && value.changes?.unchanged.length) value.changes.unchanged.pop();
+  while (oversized() && value.result && value.result.text.length > 256) {
+    value.result.text = value.result.text.slice(0, Math.floor(value.result.text.length / 2));
+    value.result.truncated = true;
+  }
+  return oversized() ? compactRecord(value, 'The detailed result exceeded the state storage limit.') : value;
+}
+
+function compactRecord(record: DelegationRecord, warning: string): DelegationRecord {
+  return {
+    id: record.id, chatId: record.chatId, harness: record.harness, title: record.title.slice(0, MAX_TITLE_CHARS),
+    task: '', folder: record.folder.slice(0, 4096), root: record.root?.slice(0, 4096) ?? null,
+    status: record.status, startedAt: record.startedAt, endedAt: record.endedAt,
+    ...(record.jobId ? { jobId: record.jobId } : {}), ...(record.sessionId ? { sessionId: record.sessionId.slice(0, 1024) } : {}),
+    result: { text: record.result?.text.slice(0, 1000) ?? '', truncated: true },
+    error: { code: record.error?.code ?? 'record_incomplete', message: `${record.error?.message.slice(0, 1000) ?? ''} ${warning.slice(0, 1000)}`.trim(), ...(record.error?.resetsAt ? { resetsAt: record.error.resetsAt } : {}) },
+    usage: record.usage, durationMs: record.durationMs,
+  };
+}
 const STATUSES: readonly DelegationStatus[] = ['completed', 'failed', 'cancelled', 'refused', 'stopped', 'interrupted'];
 
 /** A record left `running` by an earlier process, settled from its job (or as interrupted without one). */
@@ -439,21 +511,21 @@ export function describeDelegation(record: DelegationRecord, maxChars = 8_000): 
   const lines = [`Delegation ${record.id} — "${record.title}" (${name}${how ? `, ${how}` : ''}) in ${record.folder}${record.worktree ? ` (worktree, branch ${record.worktree.branch ?? 'detached'})` : ''}: ${STATUS_WORDS[record.status]}.`];
   if (record.status === 'running') {
     lines.push(`Running for ${Math.round((now() - record.startedAt) / 1000)} s${record.filesSoFar ? `, ${record.filesSoFar} file${record.filesSoFar === 1 ? '' : 's'} written so far` : ''}. Latest: ${record.progress ?? 'starting'}`);
-    return lines.join('\n');
+    return lines.join('\n').slice(0, maxChars);
   }
   if (record.error) lines.push(`Error (${record.error.code}): ${record.error.message}${record.error.resetsAt ? ` The plan window resets at ${resetsAtText(record.error.resetsAt)}.` : ''}`);
   if (record.changes) {
     const files = record.changes.files;
     lines.push(files.length ? `Changed files (${files.length + (record.changes.more ?? 0)}): ${files.map(file => `${file.path}${file.source === 'git' ? ' (not reported by the harness)' : ''}`).join(', ')}${record.changes.more ? ', …' : ''}` : 'No net file changes.');
     if (record.changes.unchanged.length) lines.push(`Reported but unchanged in the end: ${record.changes.unchanged.slice(0, 20).join(', ')}`);
-    if (record.changes.head.after && record.changes.head.after !== record.changes.head.before) lines.push(`The harness committed: HEAD is now ${record.changes.head.after.slice(0, 12)}.`);
+    if (record.changes.head.after && record.changes.head.after !== record.changes.head.before) lines.push(`HEAD changed during the delegation: now ${record.changes.head.after.slice(0, 12)}.`);
   } else if (record.filesTouched?.length) lines.push(`Files the harness reported: ${record.filesTouched.join(', ')}`);
   // Long file lists stay readable and leave room for the reply.
   for (let index = 1; index < lines.length; index++) if (lines[index]!.length > 2_500) lines[index] = `${lines[index]!.slice(0, 2_500)}…`;
   const usage = usageLine(record.usage);
   if (usage) lines.push(`Usage: ${usage}${record.durationMs ? `, ${Math.round(record.durationMs / 1000)} s` : ''}.`);
   if (record.sessionId) lines.push(`A follow-up delegation to ${name} from this chat and folder continues session ${record.sessionId}.`);
-  const reviewLine = record.status === 'completed' || record.changes?.files.length ? 'Review the changes (read the diff, run the checks) before you report, and say that ' + name + ' made them.' : '';
+  const reviewLine = record.status === 'completed' || record.changes?.files.length ? 'Review the changes (read the diff, run the checks) before you report; attribute only confirmed harness writes to ' + name + '.' : '';
   const reply = record.result?.text.trim();
   if (reply) {
     // The reply gets the room left; everything else stays whole.

@@ -5,7 +5,7 @@ import type { Json, ShardTool, ToolInput, ToolResult } from '@geode/shard-sdk/se
 import { describeDelegation, MAX_TASK_CHARS, MAX_TITLE_CHARS, type DelegationService } from './delegation-service';
 import { CodeError, describeError } from './errors';
 import { repositoryRoot, status } from './git/service';
-import { cleanupWorktrees, createWorktree, worktrees } from './git/worktrees';
+import { createWorktree, worktrees } from './git/worktrees';
 import { jobHandOff, type Jobs } from './handoff';
 import { HARNESS_IDS, HARNESS_NAMES, type HarnessId } from './harness/types';
 import { gitStatusNote } from './prompt';
@@ -82,7 +82,7 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
             return { text: `Created worktree ${tree.path} on branch ${tree.branch}. Pass this path as \`worktree\` to delegate or git_status.` };
           }
           if (input.args.operation === 'cleanup') {
-            const report = await cleanupWorktrees(root, { branchPrefix: settings.worktrees.branchPrefix }, { signal });
+            const report = await deps().delegations.cleanup(root, settings.worktrees.branchPrefix, signal);
             const lines = [report.removed.length ? `Removed ${report.removed.length}:` : 'Nothing to remove.', ...report.removed.map(entry => `- ${entry.path} (${entry.reason})`)];
             if (report.kept.length) lines.push(`Kept ${report.kept.length}:`, ...report.kept.map(entry => `- ${entry.path} (${entry.reason})`));
             return { text: lines.join('\n') };

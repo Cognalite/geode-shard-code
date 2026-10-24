@@ -6,6 +6,7 @@ import { codeContext } from '../server/context';
 import { HarnessStatusCache } from '../server/routes';
 import { defaultSettings } from '../server/settings';
 import { memoryKV } from '../server/store';
+import { fakeJobs } from './jobs-helper';
 import { codeTools } from '../server/tools';
 import type { Detection, HarnessId } from '../server/harness/types';
 import { cleanupTemps, fakeHarnesses, git, repo, waitFor } from './helpers';
@@ -33,8 +34,8 @@ describe('delegation service (D6, D9)', () => {
     const final = await started.settled;
     expect(final).toMatchObject({ status: 'completed', harness: 'claude', filesTouched: ['hello.txt'], billing: expect.stringContaining('Claude plan') });
     expect(final.changes!.files).toEqual([
-      { path: 'extra.txt', source: 'git', fingerprint: expect.any(String) },
-      { path: 'hello.txt', source: 'both', fingerprint: expect.any(String) },
+      { path: 'extra.txt', source: 'git', confidence: 'observed', fingerprint: expect.any(String) },
+      { path: 'hello.txt', source: 'both', confidence: 'reported', fingerprint: expect.any(String) },
     ]);
     expect(final.result!.text).toContain('hello.txt');
     expect(progress.length).toBeGreaterThan(0);
@@ -74,7 +75,8 @@ describe('delegation service (D6, D9)', () => {
     expect(beside.record.folder).toBe(join(`${dir}-worktrees`, 'second-try'));
     expect(beside.record.worktree).toMatchObject({ branch: 'geode/second-try', created: true });
     expect(service.running().map(item => item.title).sort()).toEqual(['Long job', 'Second']);
-    expect(service.stopChat('c').sort()).toEqual([first.record.id, beside.record.id].sort());
+    expect(service.stop(first.record.id)).toBe(true);
+    expect(service.stop(beside.record.id)).toBe(true);
     expect((await first.settled).status).toBe('cancelled');
     expect((await beside.settled).status).toBe('cancelled');
     expect(service.running()).toEqual([]);
@@ -127,10 +129,11 @@ describe('code tools (marked scope)', () => {
   const toolSetup = () => {
     const { fake, kv, service } = setup({ FAKE_WRITE: 'hello.txt=hi\\n' });
     const harnesses = new HarnessStatusCache(60_000, async () => detections, async () => []);
-    const tools = codeTools(() => ({ kv, delegations: service, harnesses }));
+    const jobs = fakeJobs();
+    const tools = codeTools(() => ({ kv, delegations: service, harnesses, jobs: () => jobs.api }));
     const dir = repo();
     const call = (name: string, args: Record<string, unknown>, chatId = 'chat-a') => tools[name]!.handler({ name, args, callId: crypto.randomUUID(), chat: { id: chatId, folder: dir } }, new AbortController().signal, async () => {}, {} as never);
-    return { fake, kv, service, tools, dir, call };
+    return { fake, kv, service, tools, dir, call, jobs };
   };
 
   test('every tool is marked-scope with honest permission metadata', () => {
@@ -145,7 +148,7 @@ describe('code tools (marked scope)', () => {
   });
 
   test('delegate settles at once with a handle; status reads the bounded result for this chat only', async () => {
-    const { call, service } = toolSetup();
+    const { call, service, jobs } = toolSetup();
     const started = await call('delegate', { task: 'Create hello.txt', title: 'Hello file' });
     expect(started.error).toBeUndefined();
     const id = /Started delegation (d[a-z0-9]+)/.exec(started.text)![1]!;
@@ -155,7 +158,9 @@ describe('code tools (marked scope)', () => {
     const status = await call('delegation_status', { id });
     expect(status.text).toContain('"Hello file" (Claude Code)');
     expect(status.text).toContain('Changed files (1): hello.txt');
-    expect((await service.get(id))?.seen).toBe(true);
+    expect((await service.get(id))?.jobId).toBe('job-1');
+    expect(jobs.records.get('job-1')?.status).toBe('completed');
+    expect(jobs.completions).toEqual(['job-1']);
     expect((await call('delegation_status', { id }, 'chat-b'))).toMatchObject({ error: true, errorCode: 'unknown_delegation' });
     expect((await call('delegation_stop', { id }, 'chat-b'))).toMatchObject({ error: true, errorCode: 'unknown_delegation' });
     expect((await call('delegation_status', {})).text).toContain(`${id} "Hello file" (Claude Code): completed`);
@@ -183,7 +188,7 @@ describe('code tools (marked scope)', () => {
 });
 
 describe('per-turn notes (D5)', () => {
-  test('only code chats get notes: harnesses, git status and unread delegations, bounded', async () => {
+  test('only code chats get bounded notes; completed outcomes belong to core jobs', async () => {
     const { kv, service } = setup();
     const harnesses = new HarnessStatusCache(60_000, async () => detections, async () => []);
     const dir = repo();
@@ -197,8 +202,7 @@ describe('per-turn notes (D5)', () => {
     expect(notes[1]!.text).toBe('Git: branch main, no upstream.\nWorking tree clean.');
     const done = await (await service.start({ chatId: 'c1', chatFolder: dir, task: 'x', title: 'Done job' }, defaultSettings(), detections)).settled;
     const later = await codeContext(input(['code']), deps);
-    expect(later.find(note => note.id === 'delegations')?.text).toContain(`Finished, not reviewed yet: ${done.id} "Done job"`);
-    await service.markSeen([done.id]);
+    expect(later.find(note => note.id === 'delegations')).toBeUndefined();
     expect((await codeContext(input(['code']), deps)).find(note => note.id === 'delegations')).toBeUndefined();
     for (let index = 0; index < 400; index++) writeFileSync(join(dir, `file-${index}.txt`), 'x\n');
     const small = await codeContext(input(['code'], 1_000), deps);

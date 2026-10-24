@@ -82,31 +82,44 @@ export type CleanupReport = { target: string | null; removed: CleanupEntry[]; ke
  * the main worktree's branch (also deleting that branch with a safe `git branch -d`).
  * Dirty, locked, main and current worktrees are always kept. `dryRun` reports without changing anything.
  */
-export async function cleanupWorktrees(folder: string, request: { branchPrefix?: string; dryRun?: boolean } = {}, options: Signal = {}): Promise<CleanupReport> {
+export async function cleanupWorktrees(folder: string, request: { branchPrefix?: string; dryRun?: boolean } = {}, options: Signal & { reserve?(path: string): (() => void) | undefined } = {}): Promise<CleanupReport> {
   const root = await requireRoot(folder, options);
   const list = await worktrees(root, options);
   const main = list.find(tree => tree.main)!;
   const target = main.branch;
   const report: CleanupReport = { target, removed: [], kept: [] };
   let prune = false;
-  for (const tree of list) {
-    const entry = (reason: string) => ({ path: tree.path, branch: tree.branch, reason });
-    if (tree.main || tree.bare) continue;
-    if (tree.path === root) { report.kept.push(entry('current folder')); continue; }
-    if (tree.locked) { report.kept.push(entry('locked')); continue; }
-    if (tree.prunable || !existsSync(tree.path)) { report.removed.push(entry('folder missing')); prune = true; continue; }
-    if (request.branchPrefix && !tree.branch?.startsWith(request.branchPrefix)) { report.kept.push(entry('not a Code Mode branch')); continue; }
-    if (!tree.branch || !target) { report.kept.push(entry('detached')); continue; }
-    const merged = (await runGit(root, ['merge-base', '--is-ancestor', tree.branch, target], options)).code === 0;
-    if (!merged) { report.kept.push(entry(`not merged into ${target}`)); continue; }
-    const dirty = (await git(tree.path, ['status', '--porcelain', '--untracked-files=all'], options)).trim();
-    if (dirty) { report.kept.push(entry('uncommitted changes')); continue; }
-    if (!request.dryRun) {
-      await git(root, ['worktree', 'remove', tree.path], options);
-      await git(root, ['branch', '-d', tree.branch], options);
+  let canPrune = true;
+  const releases: (() => void)[] = [];
+  try {
+    for (const tree of list) {
+      const entry = (reason: string) => ({ path: tree.path, branch: tree.branch, reason });
+      if (tree.main || tree.bare) continue;
+      if (tree.path === root) { report.kept.push(entry('current folder')); continue; }
+      if (tree.locked) { report.kept.push(entry('locked')); continue; }
+      if (options.reserve) {
+        const release = options.reserve(tree.path);
+        if (!release) {
+          report.kept.push(entry('delegation running or cleanup in progress'));
+          if (tree.prunable || !existsSync(tree.path)) canPrune = false;
+          continue;
+        }
+        releases.push(release);
+      }
+      if (tree.prunable || !existsSync(tree.path)) { report.removed.push(entry('folder missing')); prune = true; continue; }
+      if (request.branchPrefix && !tree.branch?.startsWith(request.branchPrefix)) { report.kept.push(entry('not a Code Mode branch')); continue; }
+      if (!tree.branch || !target) { report.kept.push(entry('detached')); continue; }
+      const merged = (await runGit(root, ['merge-base', '--is-ancestor', tree.branch, target], options)).code === 0;
+      if (!merged) { report.kept.push(entry(`not merged into ${target}`)); continue; }
+      const dirty = (await git(tree.path, ['status', '--porcelain', '--untracked-files=all'], options)).trim();
+      if (dirty) { report.kept.push(entry('uncommitted changes')); continue; }
+      if (!request.dryRun) {
+        await git(root, ['worktree', 'remove', tree.path], options);
+        await git(root, ['branch', '-d', tree.branch], options);
+      }
+      report.removed.push(entry(`merged into ${target}`));
     }
-    report.removed.push(entry(`merged into ${target}`));
-  }
-  if (prune && !request.dryRun) await git(root, ['worktree', 'prune'], options);
-  return report;
+    if (prune && canPrune && !request.dryRun) await git(root, ['worktree', 'prune'], options);
+    return report;
+  } finally { for (const release of releases) release(); }
 }
