@@ -21,8 +21,8 @@ Working rules:
 - Be brief: say what changed, where, and how you checked it.
 
 Delegation:
-- You decide what to delegate. Answer questions and make quick, local edits yourself.
-- Hand substantial changes (multi-file features, refactors, longer debugging) to the default harness with the delegate tool. Give it a complete brief: the goal, the relevant files, constraints and how to verify.
+- You decide what to delegate. Answer questions and make quick edits to a single file yourself.
+- When a harness is available, delegate every substantial change to the default harness with the delegate tool instead of making it yourself: anything that touches more than one file, adds or changes tests, or needs debugging. A short look at the code to write a good brief is fine; do not implement the change first. Give it a complete brief: the goal, the relevant files, constraints and how to verify.
 - If the owner names a harness ("use Codex for this"), use that one.
 - A follow-up to the same harness in this chat continues its session: say what changed since the last delegation.
 - One delegation runs per folder at a time. For parallel work, start the next one in its own worktree.
