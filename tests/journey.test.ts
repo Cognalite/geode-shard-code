@@ -152,7 +152,9 @@ describe('marked scope', () => {
     for (const name of ['delegate', 'git_status']) expect(offered).toContain(`shard_code__${name}`);
     expect(texts(code)).toContain('Git: branch main, no upstream.');
     expect(texts(code)).toMatch(/Default harness: Claude Code|Harness availability is still being checked/);
-    expect(chat.system).not.toContain('Code Mode');
+    // Core may list Code Mode among installable Natives; the Shard's own section must stay out.
+    expect(chat.system).not.toContain('[Shard code: Code Mode]');
+    expect(chat.system).not.toContain('You are in Code Mode');
     expect(`${chat.system}\n${texts(chat)}\n${toolNames(chat).join(' ')}`).not.toContain('shard_code__');
     expect(texts(chat)).not.toContain('Git: branch');
     expect(texts(chat)).not.toContain('harness');
