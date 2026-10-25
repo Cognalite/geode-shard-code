@@ -201,7 +201,7 @@ describe('prompt and note drafts (D5)', () => {
     expect(CODING_PROMPT).toContain('`shard_code__delegate` through call_tool');
     expect(CODING_PROMPT).toContain('Omit `task` so the owner\'s message is forwarded to the harness exactly as written');
     expect(CODING_PROMPT).toContain('add no requirements, tests or steps they did not ask for');
-    expect(CODING_PROMPT).toContain('end your turn without a message; do not call wait or poll');
+    expect(CODING_PROMPT).toContain('end your turn with one short line');
     expect(CODING_PROMPT).toContain('relay it in a few lines');
     expect(CODING_PROMPT).toContain('If the owner names a harness');
     expect(CODING_PROMPT).toContain('When no harness is available, you write the code yourself');

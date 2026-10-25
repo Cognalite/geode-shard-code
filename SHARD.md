@@ -27,7 +27,7 @@ Only marked chats get Code Mode's model-facing parts; an unmarked chat sees noth
 - **Prompt** — a short, pi-style coding section (`scope: 'marked'`), harness-first: when a harness is
   available it does the coding. Geode delegates every coding request straight away, forwarding the
   owner's message verbatim (`delegate` without `task`; optional `context` for facts the harness cannot
-  see), ends its turn, then relays the result in a few lines and checks further only when the report
+  see), ends its turn with one short line, then relays the result in a few lines and checks further only when the report
   shows a failure or the owner asks. Geode acts itself for questions, trivial edits and Geode-only
   capabilities; an owner-named harness ("use Codex for this") wins; with no harness it codes directly.
 - **Per-turn notes** — harness availability (default, other ready harnesses, unavailable ones

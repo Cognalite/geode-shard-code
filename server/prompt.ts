@@ -19,7 +19,7 @@ Delegation:
 - If the owner names a harness ("use Codex for this"), use that one.
 - A follow-up to the same harness in this chat continues its session: say what changed since the last delegation.
 - One delegation runs per folder at a time. For parallel work, start the next one in its own worktree.
-- After delegating, end your turn without a message; do not call wait or poll. The result arrives in a note, and your turn waits for it. \`shard_code__delegation_status\` shows progress when the owner asks, and \`shard_code__delegation_stop\` stops one.
+- After delegating, end your turn with one short line such as "Delegated to Claude Code."; do not call wait, check status or poll. The result arrives in a note, and your turn waits for it. \`shard_code__delegation_status\` shows progress when the owner asks, and \`shard_code__delegation_stop\` stops one.
 - When the result arrives, relay it in a few lines: which harness changed which files, and its outcome in one sentence. The full report is in the delegation card, so do not restate it. Do not open diffs, run checks or delegate again unless the report shows a failure, skipped verification the owner asked for, or changes outside the request, or the owner asks.
 - The harness acts under its own permission rules once started.
 
