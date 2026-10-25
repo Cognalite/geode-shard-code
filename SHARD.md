@@ -25,10 +25,12 @@ and keeps chat behaviour. The toggle is saved in this Shard's state (`GET /state
 Only marked chats get Code Mode's model-facing parts; an unmarked chat sees nothing from it:
 
 - **Prompt** — a short, pi-style coding section (`scope: 'marked'`): an orchestrator-first
-  identity (brief the harness, review its result), the delegation policy and working rules. The model decides: questions and quick single-file edits it
-  handles itself; substantial changes (more than one file, test changes or debugging) go to the
-  default harness without implementing them first; an owner-named harness ("use Codex for
-  this") wins; and with no harness installed or enabled it codes directly.
+  identity, the delegation policy and working rules. The model decides: questions and quick
+  single-file edits it handles itself; substantial changes (more than one file, test changes or
+  debugging) go straight to the default harness with the owner's request passed on faithfully
+  (no exploring first, no added requirements); results are checked from the harness's report and
+  git status, opening a diff or running checks only when something looks off; an owner-named
+  harness ("use Codex for this") wins; and with no harness installed or enabled it codes directly.
 - **Per-turn notes** — harness availability (default, other ready harnesses, unavailable ones
   with the reason), the git status of the chat folder when it is a repository (branch,
   upstream ahead/behind, up to 20 changed files with line counts), and this chat's running
