@@ -195,15 +195,16 @@ describe('adapter registry', () => {
 
 describe('prompt and note drafts (D5)', () => {
   test('the coding prompt is static and states the delegation policy', () => {
-    expect(CODING_PROMPT).toContain('You decide what to delegate');
-    expect(CODING_PROMPT).toContain('delegate every substantial change');
+    expect(CODING_PROMPT).toContain('the harness does the coding');
+    expect(CODING_PROMPT).toContain('straight away: do not explore the code or change anything first');
     // Shard tools are namespaced `shard_<id>__<tool>` by core; this Shard's id is `code`.
     expect(CODING_PROMPT).toContain('`shard_code__delegate` through call_tool');
-    expect(CODING_PROMPT).toContain('instead of calling wait or polling');
-    expect(CODING_PROMPT).toContain('Pass the owner\'s request on faithfully');
-    expect(CODING_PROMPT).toContain('Do not add requirements, tests or steps the owner did not ask for');
+    expect(CODING_PROMPT).toContain('Omit `task` so the owner\'s message is forwarded to the harness exactly as written');
+    expect(CODING_PROMPT).toContain('add no requirements, tests or steps they did not ask for');
+    expect(CODING_PROMPT).toContain('end your turn without a message; do not call wait or poll');
+    expect(CODING_PROMPT).toContain('relay it in a few lines');
     expect(CODING_PROMPT).toContain('If the owner names a harness');
-    expect(CODING_PROMPT).toContain('When no harness is available, do the work yourself');
+    expect(CODING_PROMPT).toContain('When no harness is available, you write the code yourself');
     expect(CODING_PROMPT).not.toMatch(/\$\{|undefined/);
   });
 

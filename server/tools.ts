@@ -12,7 +12,9 @@ import { gitStatusNote } from './prompt';
 import { readSettings, type HarnessStatusCache } from './routes';
 import type { KV } from './store';
 
-export type ToolDeps = { kv: KV; delegations: DelegationService; harnesses: HarnessStatusCache; jobs(): Jobs; log?(message: string, data?: Json): void };
+export type ToolDeps = { kv: KV; delegations: DelegationService; harnesses: HarnessStatusCache; jobs(): Jobs; log?(message: string, data?: Json): void;
+  /** The owner's latest message in a chat, unclipped and without attachments, or undefined. */
+  ownerRequest?(chatId: string, signal?: AbortSignal): Promise<string | undefined> };
 
 const fail = (error: unknown): ToolResult => {
   const { code, message } = describeError(error);
@@ -93,8 +95,9 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
     },
     delegate: {
       description: 'Hand a substantial coding task to a coding harness (Claude Code, Codex or pi) on the owner\'s plan. It runs as a background job in this chat\'s folder (or a worktree) under its own permission rules; Geode does not review its individual edits or commands. Its result arrives as a note when it finishes. A follow-up to the same harness in this chat continues its session. One delegation runs per folder: use a worktree for parallel work.',
-      parameters: { type: 'object', additionalProperties: false, required: ['task', 'title'], properties: {
-        task: { type: 'string', maxLength: MAX_TASK_CHARS, description: 'A complete brief: the goal, relevant files, constraints and how to verify. For a follow-up, what changed since the last delegation.' },
+      parameters: { type: 'object', additionalProperties: false, required: ['title'], properties: {
+        task: { type: 'string', maxLength: MAX_TASK_CHARS, description: 'Omit to forward the owner\'s latest message verbatim (preferred). Write a task only when that message is not the brief: a follow-up after a result, work you split up, or a message that refers to earlier turns.' },
+        context: { type: 'string', maxLength: MAX_TASK_CHARS, description: 'Optional facts the harness cannot see from the folder (an earlier decision in this chat, a file the owner pointed at), appended to the forwarded message.' },
         title: { type: 'string', maxLength: MAX_TITLE_CHARS, description: 'A short label for the owner, such as "Add CSV export".' },
         harness: { type: 'string', enum: [...HARNESS_IDS], description: 'Only when the owner named one; otherwise the default harness from Code settings.' },
         worktree: { type: 'string', description: 'A name to create a new worktree and branch for this delegation, the absolute path of an existing worktree, or "none" for the chat folder. Omit to use Code settings (the chat folder unless worktrees are on by default).' },
@@ -110,7 +113,16 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
           const harness = input.args.harness;
           if (harness !== undefined && !(HARNESS_IDS as readonly string[]).includes(harness as string)) throw new CodeError('invalid_arguments', `Choose ${HARNESS_IDS.join(', ')}.`);
           const detections = (await harnesses.get(settings)).detections;
-          const task = typeof input.args.task === 'string' ? input.args.task : '';
+          const extra = optionalText(input.args.context, 'context', MAX_TASK_CHARS);
+          let task = typeof input.args.task === 'string' ? input.args.task : '';
+          if (!task.trim()) {
+            // Forwarding the owner's words verbatim keeps the harness's brief exact and saves retyping it.
+            const request = await deps().ownerRequest?.(input.chat.id, signal);
+            if (!request) throw new CodeError('task_required', 'The owner\'s latest message could not be forwarded as it is (it is clipped, has attachments or is missing); pass the brief as task.');
+            task = request;
+          }
+          if (extra) task = `${task}\n\nContext from Geode: ${extra}`;
+          if (task.length > MAX_TASK_CHARS) throw new CodeError('invalid_arguments', `The brief must be at most ${MAX_TASK_CHARS} characters.`);
           const title = typeof input.args.title === 'string' ? input.args.title : '';
           const worktree = optionalText(input.args.worktree, 'worktree', 4096);
           // The hand-off starts the Geode job bound to this invocation before the harness runs.

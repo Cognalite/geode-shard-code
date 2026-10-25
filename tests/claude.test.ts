@@ -82,7 +82,7 @@ describe('Claude Code runs', () => {
 
   test('model, effort and tighter permission profiles map to flags', () => {
     const args = claudeArgs({ prompt: 'x', cwd: '/', model: 'opus', effort: 'medium', permission: 'acceptEdits' }, SESSION);
-    expect(args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--setting-sources', '', '--permission-prompts', 'none', '--model', 'opus', '--effort', 'medium', '--session-id', SESSION]);
+    expect(args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--setting-sources', '', '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome', '--disable-slash-commands', '--permission-prompts', 'none', '--model', 'opus', '--effort', 'medium', '--session-id', SESSION]);
     expect(claudeArgs({ prompt: 'x', cwd: '/' }, SESSION)).not.toContain('--permission-prompts');
   });
 

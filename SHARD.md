@@ -24,13 +24,12 @@ and keeps chat behaviour. The toggle is saved in this Shard's state (`GET /state
 
 Only marked chats get Code Mode's model-facing parts; an unmarked chat sees nothing from it:
 
-- **Prompt** — a short, pi-style coding section (`scope: 'marked'`): an orchestrator-first
-  identity, the delegation policy and working rules. The model decides: questions and quick
-  single-file edits it handles itself; substantial changes (more than one file, test changes or
-  debugging) go straight to the default harness with the owner's request passed on faithfully
-  (no exploring first, no added requirements); results are checked from the harness's report and
-  git status, opening a diff or running checks only when something looks off; an owner-named
-  harness ("use Codex for this") wins; and with no harness installed or enabled it codes directly.
+- **Prompt** — a short, pi-style coding section (`scope: 'marked'`), harness-first: when a harness is
+  available it does the coding. Geode delegates every coding request straight away, forwarding the
+  owner's message verbatim (`delegate` without `task`; optional `context` for facts the harness cannot
+  see), ends its turn, then relays the result in a few lines and checks further only when the report
+  shows a failure or the owner asks. Geode acts itself for questions, trivial edits and Geode-only
+  capabilities; an owner-named harness ("use Codex for this") wins; with no harness it codes directly.
 - **Per-turn notes** — harness availability (default, other ready harnesses, unavailable ones
   with the reason), the git status of the chat folder when it is a repository (branch,
   upstream ahead/behind, up to 20 changed files with line counts), and this chat's running
@@ -135,12 +134,16 @@ not spend or token caps:
   a preflight in the execution folder must report `claude.ai`, `firstParty` and no API key.
   Cloud-provider auth is refused even when it reports `apiKeySource: "none"`. The stream must
   independently report `apiKeySource: "none"` at init, and work before init is refused.
+  Runs start clean (`--safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-chrome
+  --disable-slash-commands`): no personal MCP servers or claude.ai connectors, Chrome, skills or
+  other customizations, so a delegation behaves and costs like Claude Code run on the task directly.
   A `rate_limit_event` with `isUsingOverage: true` immediately stops the process tree; the
   result includes plan-limit reset times when the CLI supplies them. These flags and guards
   were verified against Claude Code 2.1.310.
 - **Codex** must report `Logged in using ChatGPT` from `codex login status`; API-key sign-in is
   refused. Runs pin the built-in `openai` provider so a custom provider in `config.toml` cannot
-  route the run to API billing.
+  route the run to API billing, and pass `--ignore-rules` so execpolicy rule files do not change how
+  a delegation runs.
 - **pi** must report ChatGPT OAuth for `openai-codex`. Code Mode exports only the existing
   access token through `pi auth check --provider openai-codex --json --no-refresh --credentials`,
   then checks it again in a disposable `PI_CODING_AGENT_DIR`. This directory contains no

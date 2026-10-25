@@ -17,7 +17,13 @@ let reconciliation: Promise<void> | undefined;
 function reconcile(): Promise<void> {
   return reconciliation ??= delegations.recover(context.jobs).then(() => {}).catch(error => { reconciliation = undefined; throw error; });
 }
-const tools = codeTools(() => ({ kv, delegations, harnesses, jobs: () => context.jobs, log }));
+async function ownerRequest(chatId: string, signal?: AbortSignal): Promise<string | undefined> {
+  const page = await context.chats.get(chatId, { limit: 50, text: true }, signal);
+  const latest = page.messages.filter(message => message.role === 'user').at(-1);
+  if (!latest || latest.truncated || latest.attachments.length || !latest.text.trim()) return undefined;
+  return latest.text;
+}
+const tools = codeTools(() => ({ kv, delegations, harnesses, jobs: () => context.jobs, log, ownerRequest }));
 for (const tool of Object.values(tools)) {
   const handler = tool.handler;
   tool.handler = async (...args) => { await reconcile(); return handler(...args); };

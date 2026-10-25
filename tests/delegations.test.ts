@@ -126,11 +126,11 @@ describe('delegation service (D6, D9)', () => {
 });
 
 describe('code tools (marked scope)', () => {
-  const toolSetup = () => {
+  const toolSetup = (ownerRequest?: (chatId: string) => Promise<string | undefined>) => {
     const { fake, kv, service } = setup({ FAKE_WRITE: 'hello.txt=hi\\n' });
     const harnesses = new HarnessStatusCache(60_000, async () => detections, async () => []);
     const jobs = fakeJobs();
-    const tools = codeTools(() => ({ kv, delegations: service, harnesses, jobs: () => jobs.api }));
+    const tools = codeTools(() => ({ kv, delegations: service, harnesses, jobs: () => jobs.api, ...(ownerRequest ? { ownerRequest } : {}) }));
     const dir = repo();
     const call = (name: string, args: Record<string, unknown>, chatId = 'chat-a') => tools[name]!.handler({ name, args, callId: crypto.randomUUID(), chat: { id: chatId, folder: dir } }, new AbortController().signal, async () => {}, {} as never);
     return { fake, kv, service, tools, dir, call, jobs };
@@ -165,6 +165,22 @@ describe('code tools (marked scope)', () => {
     expect((await call('delegation_stop', { id }, 'chat-b'))).toMatchObject({ error: true, errorCode: 'unknown_delegation' });
     expect((await call('delegation_status', {})).text).toContain(`${id} "Hello file" (Claude Code): completed`);
     expect((await call('delegate', { task: 'x', title: 'Y', harness: 'gemini' }))).toMatchObject({ error: true, errorCode: 'invalid_arguments' });
+  });
+
+  test('delegate without a task forwards the owner\'s latest message verbatim, plus optional context', async () => {
+    const asked: string[] = [];
+    const { call, service, fake } = toolSetup(async chatId => { asked.push(chatId); return 'Create hello.txt containing hi.\nDo not run the full test tiers.'; });
+    const started = await call('delegate', { title: 'Hello file', context: 'The owner prefers LF endings.' });
+    expect(started.error).toBeUndefined();
+    expect(asked).toEqual(['chat-a']);
+    await waitFor(() => service.running().length === 0, 15_000);
+    expect(fake.runs()[0]!.stdin).toBe('Create hello.txt containing hi.\nDo not run the full test tiers.\n\nContext from Geode: The owner prefers LF endings.');
+  });
+
+  test('delegate without a task refuses when the owner message cannot be forwarded as it is', async () => {
+    const { call, fake } = toolSetup(async () => undefined);
+    expect(await call('delegate', { title: 'Hello file' })).toMatchObject({ error: true, errorCode: 'task_required' });
+    expect(fake.runs()).toEqual([]);
   });
 
   test('git_status and worktree act only on the chat folder and its worktrees', async () => {

@@ -13,7 +13,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** CLI arguments for one run; the prompt goes to stdin. */
 export function claudeArgs(options: RunOptions, sessionId: string): string[] {
   const permission = options.permission || PERMISSION_PROFILES.claude[0];
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permission, ...SETTINGS_ARGS];
+  // Clean launch: no personal MCP servers or claude.ai connectors, Chrome, skills/commands or other customizations, so
+  // a delegation costs and behaves like running Claude Code on the task directly (and billing stays predictable).
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permission, ...SETTINGS_ARGS,
+    '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome', '--disable-slash-commands'];
   // Harness prompts are never bridged into Geode (D8): tighter profiles deny instead of waiting.
   if (permission !== 'bypassPermissions') args.push('--permission-prompts', 'none');
   if (options.model) args.push('--model', options.model);

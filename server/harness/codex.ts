@@ -13,7 +13,7 @@ export function codexArgs(options: RunOptions): string[] {
   const permission = options.permission || PERMISSION_PROFILES.codex[0];
   const args = options.resume ? ['exec', 'resume', '--json'] : ['exec', '--json'];
   // Pin the built-in OpenAI provider so a config.toml provider cannot route the run to API billing (D7).
-  args.push('-c', `model_provider=${toml('openai')}`, '--skip-git-repo-check');
+  args.push('-c', `model_provider=${toml('openai')}`, '--skip-git-repo-check', '--ignore-rules');
   if (permission === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
   else {
     args.push('-c', `sandbox_mode=${toml(permission)}`, '-c', `approval_policy=${toml('never')}`);
