@@ -159,8 +159,7 @@ describe('code tools (marked scope)', () => {
     expect(status.text).toContain('"Hello file" (Claude Code)');
     expect(status.text).toContain('Changed files (1): hello.txt');
     // Harness-first: the result asks Geode to relay it, not to re-review it by default.
-    expect(status.text).toContain('Relay this to the owner in a few lines');
-    expect(status.text).not.toContain('read the diff');
+    expect(status.text).toContain('Relay this to the owner in at most three sentences');
     expect((await service.get(id))?.jobId).toBe('job-1');
     expect(jobs.records.get('job-1')?.status).toBe('completed');
     expect(jobs.completions).toEqual(['job-1']);

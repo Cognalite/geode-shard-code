@@ -79,6 +79,12 @@ export async function runCodex(options: RunOptions): Promise<RunResult> {
   const usage = emptyUsage();
   let turns = 0, lastError: string | undefined;
   let decided: { status: RunStatus; error?: RunError } | undefined;
+  // Plan windows are not in the exec stream. Ask the CLI alongside the run so the result never waits for it;
+  // a report that is not ready when the run ends is dropped (the usage indicator refreshes separately).
+  let planReports: RateLimitReport[] | undefined;
+  const planStop = new AbortController();
+  const planSignal = options.signal ? AbortSignal.any([options.signal, planStop.signal]) : planStop.signal;
+  const planQuery = codexPlanUsage({ binaryPath: detection.path, env: options.env, signal: planSignal }).then(reports => { planReports = reports; }, () => {});
   const outcome = await streamJsonl(detection.path, codexArgs(options), {
     cwd: options.cwd, env: scrubEnv('codex', options.env), stdin: options.prompt, signal: options.signal,
     onObject(event) {
@@ -119,12 +125,11 @@ export async function runCodex(options: RunOptions): Promise<RunResult> {
     },
   });
   const result = settle(state, outcome, decided, NAME);
-  // Plan windows are not in the exec stream; ask the CLI once after the run (best effort).
-  if (result.status !== 'refused' && result.status !== 'cancelled') {
-    const reports = await codexPlanUsage({ binaryPath: detection.path, env: options.env, signal: options.signal }).catch(() => []);
-    if (options.signal?.aborted) return state.result('cancelled', outcome, { code: 'cancelled', message: `The ${NAME} delegation was stopped.` });
-    if (reports.length) result.rateLimits = reports;
-  }
+  // Nothing outlives the delegation: an unfinished plan query is stopped and reaped now.
+  planStop.abort();
+  await planQuery;
+  if (options.signal?.aborted && result.status !== 'refused') return state.result('cancelled', outcome, { code: 'cancelled', message: `The ${NAME} delegation was stopped.` });
+  if (result.status !== 'refused' && result.status !== 'cancelled' && planReports?.length) result.rateLimits = planReports;
   return result;
 }
 

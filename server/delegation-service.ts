@@ -560,7 +560,7 @@ export function describeDelegation(record: DelegationRecord, maxChars = 8_000): 
   if (record.sessionId) lines.push(`A follow-up delegation to ${name} from this chat and folder continues session ${record.sessionId}.`);
   // Harness-first: relay the harness's own report; checking it again is the exception, not the default.
   const reviewLine = record.status === 'completed' || record.changes?.files.length
-    ? `Relay this to the owner in a few lines, naming ${name} as the author of confirmed harness writes only. Check the changes yourself only if this report shows a failure, skipped verification the owner asked for, or changes outside the request.`
+    ? `Relay this to the owner in at most three sentences, naming ${name} as the author of confirmed harness writes only. It counts as checked: do not re-run tests or read the changes unless this report shows a failure, skipped verification the owner asked for, or changes outside the request.`
     : '';
   const reply = record.result?.text.trim();
   if (reply) {

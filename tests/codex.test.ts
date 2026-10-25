@@ -128,6 +128,18 @@ test('already-aborted plan usage never starts an app server (R5.1)', async () =>
   expect(fake.calls()).toEqual([]);
 });
 
+test('a slow plan-usage query never delays the result and is reaped when the run ends', async () => {
+  const fake = fakeHarnesses({ only: ['codex'] });
+  const pidfile = join(tempDir(), 'usage-child.pid');
+  const started = Date.now();
+  const result = await runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'usage-hang', FAKE_PIDFILE: pidfile }) });
+  expect(result.status).toBe('completed');
+  expect(Date.now() - started).toBeLessThan(5_000);
+  const server = fake.calls().find(call => call.appServer);
+  if (server?.pid) await waitFor(() => !groupAlive(server.pid!), 2_000);
+  if (existsSync(pidfile)) { const child = Number(readFileSync(pidfile, 'utf8')); await waitFor(() => !alive(child), 2_000); }
+}, 25_000);
+
 test('Stop during post-run usage cancels the adapter and its process tree (R5.1)', async () => {
   const fake = fakeHarnesses({ only: ['codex'] });
   const pidfile = join(tempDir(), 'usage-child.pid');
