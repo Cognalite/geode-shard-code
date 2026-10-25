@@ -39,7 +39,8 @@ async function chatFolder(chatId: string, signal?: AbortSignal): Promise<string>
 }
 
 export default defineShard({
-  chatMark: { label: CHAT_MARK_LABEL },
+  // Code chats hand the real work to a harness, so Geode's own turns carry only the focused core context.
+  chatMark: { label: CHAT_MARK_LABEL, focusedContext: true },
   systemPrompt: [{ id: CODING_PROMPT_ID, label: CODING_PROMPT_LABEL, text: CODING_PROMPT, scope: 'marked' }],
   tools,
 

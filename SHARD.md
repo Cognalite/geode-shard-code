@@ -1,15 +1,15 @@
 ---
 format: 3
 name: Code Mode
-description: Code chats that delegate substantial work to Claude Code, Codex or pi on your own plans, with git status, diffs and worktrees.
-version: 0.3.0
+description: Code chats that hand coding to Claude Code, Codex or pi on your own plans, with git status, diffs and worktrees.
+version: 0.4.0
 ---
 # Code Mode
 
 Geode's Native Code Mode Shard (`code`) turns a chat into a coding harness that mostly
-orchestrates other harnesses. A code chat gets short, pi-style coding instructions; the model
-answers questions and makes quick edits itself and hands substantial changes to a coding
-harness (Claude Code, Codex or pi) running on your own plan. With no harness installed, Geode
+orchestrates other harnesses. A code chat gets short, pi-style instructions and a focused core
+context; coding requests go straight to a coding harness (Claude Code, Codex or pi) running on
+your own plan, with your message forwarded as written, and Geode relays the result. With no harness installed, Geode
 codes directly. Removing the Shard leaves Geode the plain chat agent.
 
 ## Code chats and the toggle

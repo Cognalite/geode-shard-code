@@ -153,6 +153,10 @@ describe('marked scope', () => {
     expect(texts(code)).toContain('Git: branch main, no upstream.');
     expect(texts(code)).toMatch(/Default harness: Claude Code|Harness availability is still being checked/);
     // Core may list Code Mode among installable Natives; the Shard's own section must stay out.
+    // focusedContext: code chats carry Geode's focused core context; ordinary chats keep the full one.
+    expect(code.system).not.toContain('Available to install (Native Shards)');
+    expect(code.system).not.toContain('Capability overview (Built-ins and installed plugins');
+    expect(chat.system).toContain('Capability overview (Built-ins and installed plugins');
     expect(chat.system).not.toContain('[Shard code: Code Mode]');
     expect(chat.system).not.toContain('You are in Code Mode');
     expect(`${chat.system}\n${texts(chat)}\n${toolNames(chat).join(' ')}`).not.toContain('shard_code__');
