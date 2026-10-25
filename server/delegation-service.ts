@@ -558,7 +558,10 @@ export function describeDelegation(record: DelegationRecord, maxChars = 8_000): 
   const usage = usageLine(record.usage);
   if (usage) lines.push(`Usage: ${usage}${record.durationMs ? `, ${Math.round(record.durationMs / 1000)} s` : ''}.`);
   if (record.sessionId) lines.push(`A follow-up delegation to ${name} from this chat and folder continues session ${record.sessionId}.`);
-  const reviewLine = record.status === 'completed' || record.changes?.files.length ? 'Review the changes (read the diff, run the checks) before you report; attribute only confirmed harness writes to ' + name + '.' : '';
+  // Harness-first: relay the harness's own report; checking it again is the exception, not the default.
+  const reviewLine = record.status === 'completed' || record.changes?.files.length
+    ? `Relay this to the owner in a few lines, naming ${name} as the author of confirmed harness writes only. Check the changes yourself only if this report shows a failure, skipped verification the owner asked for, or changes outside the request.`
+    : '';
   const reply = record.result?.text.trim();
   if (reply) {
     // The reply gets the room left; everything else stays whole.
