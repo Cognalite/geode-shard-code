@@ -9,7 +9,7 @@ import { memoryKV } from '../server/store';
 import { emptyUsage, type HarnessAdapter, type HarnessId, type RunResult } from '../server/harness/types';
 import { codexAdapter } from '../server/harness/codex';
 import { readFileSync } from 'node:fs';
-import { alive, fakeHarnesses, groupAlive, tempDir, waitFor, cleanupTemps, repo } from './helpers';
+import { alive, fakeHarnesses, groupAlive, isWindows, tempDir, waitFor, cleanupTemps, repo } from './helpers';
 
 afterAll(cleanupTemps);
 const result = (): RunResult => ({ harness: 'claude', status: 'completed', text: 'Done', truncated: false, filesTouched: [], usage: emptyUsage(), rateLimits: [], durationMs: 1, exitCode: 0 });
@@ -127,7 +127,7 @@ for (const prior of ['missing', 'older', 'newer', 'job-result'] as const) {
     const job = jobs.records.get(jobId)!;
     job.status = prior === 'job-result' ? 'completed' : 'interrupted';
     if (prior === 'job-result') job.result = { text: 'Done', data: { status: 'completed', sessionId: 'result-session' } };
-    const key = `session:c:claude:${createHash('sha256').update(dir).digest('hex').slice(0, 16)}`;
+    const key = `session:c:claude:${createHash('sha256').update(isWindows ? dir.toLowerCase() : dir).digest('hex').slice(0, 16)}`;
     if (prior === 'older' || prior === 'newer') await kv.set(key, { sessionId: `${prior}-session`, at: prior === 'older' ? 10 : 30 });
     await kv.set('delegation:dabcdef0001', {
       id: 'dabcdef0001', jobId, chatId: 'c', harness: 'claude', title: 'Interrupted', task: 'old task',

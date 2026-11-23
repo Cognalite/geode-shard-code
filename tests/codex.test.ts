@@ -39,7 +39,7 @@ describe('Codex runs', () => {
     const result = await runCodex({ prompt: 'Create hello.txt containing hi', cwd, env: fake.with({ FAKE_WRITE: 'hello.txt=hi\\n' }), onEvent });
     expect(result).toMatchObject({
       harness: 'codex', status: 'completed', exitCode: 0,
-      text: `Created [hello.txt](${cwd}/hello.txt) with \`hi\` followed by a newline.`,
+      text: `Created [hello.txt](${join(cwd, 'hello.txt')}) with \`hi\` followed by a newline.`,
       usage: { inputTokens: 41420 - 27648, cacheReadTokens: 27648, cacheWriteTokens: 0, outputTokens: 72, reasoningTokens: 0, turns: 1 },
       rateLimits: PLAN,
     });
