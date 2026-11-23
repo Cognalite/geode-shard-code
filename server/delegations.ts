@@ -1,6 +1,7 @@
 // Same-folder collision policy (D9, O6): one running delegation per working tree.
 // A second delegation is refused, never queued, naming the running one and suggesting a worktree.
 import { realpath } from 'node:fs/promises';
+import { samePath } from '@geode/shard-sdk/server';
 import { repositoryRoot } from './git/service';
 import { HARNESS_NAMES, type HarnessId } from './harness/types';
 import { CodeError } from './errors';
@@ -24,11 +25,20 @@ export class FolderLocks {
   private readonly held = new Map<string, RunningDelegation>();
   private readonly cleaning = new Set<string>();
 
+  private findHeld(path: string): RunningDelegation | undefined {
+    for (const [heldPath, running] of this.held) if (samePath(heldPath, path)) return running;
+  }
+
+  private isCleaning(path: string): boolean {
+    for (const cleaningPath of this.cleaning) if (samePath(cleaningPath, path)) return true;
+    return false;
+  }
+
   /** Claims `folder` for `delegation`; returns the release function. Throws FolderBusyError when taken. */
   async acquire(delegation: RunningDelegation): Promise<() => void> {
     const key = await folderKey(delegation.folder);
-    if (this.cleaning.has(key)) throw new CodeError('folder_busy', `The worktree ${key} is being cleaned up. Choose another worktree or retry once cleanup finishes.`, 409);
-    const running = this.held.get(key);
+    if (this.isCleaning(key)) throw new CodeError('folder_busy', `The worktree ${key} is being cleaned up. Choose another worktree or retry once cleanup finishes.`, 409);
+    const running = this.findHeld(key);
     if (running && running.id !== delegation.id) throw new FolderBusyError(running, key);
     this.held.set(key, delegation);
     let released = false;
@@ -43,7 +53,7 @@ export class FolderLocks {
 
   /** Worktree list paths are canonical roots, including missing folders that cannot be realpathed. */
   reserveCleanup(path: string): (() => void) | undefined {
-    if (this.held.has(path) || this.cleaning.has(path)) return;
+    if (this.findHeld(path) || this.isCleaning(path)) return;
     this.cleaning.add(path);
     return () => { this.cleaning.delete(path); };
   }

@@ -1,5 +1,8 @@
 // Claude Code adapter: `claude -p --output-format stream-json --verbose` (verified against 2.1.310).
 import { randomUUID } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { temporaryFolder } from '@geode/shard-sdk/server';
 import { scrubEnv } from './env';
 import { capture, isObject, num, resolveBinary, str, streamJsonl } from './run';
 import { RunState, refused, settle } from './state';
@@ -11,12 +14,12 @@ const SETTINGS_ARGS = ['--setting-sources', ''];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** CLI arguments for one run; the prompt goes to stdin. */
-export function claudeArgs(options: RunOptions, sessionId: string): string[] {
+export function claudeArgs(options: RunOptions, sessionId: string, mcpConfig = '{"mcpServers":{}}'): string[] {
   const permission = options.permission || PERMISSION_PROFILES.claude[0];
   // Clean launch: no personal MCP servers or claude.ai connectors, Chrome, skills/commands or other customizations, so
   // a delegation costs and behaves like running Claude Code on the task directly (and billing stays predictable).
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permission, ...SETTINGS_ARGS,
-    '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome', '--disable-slash-commands'];
+    '--safe-mode', '--strict-mcp-config', '--mcp-config', mcpConfig, '--no-chrome', '--disable-slash-commands'];
   // Harness prompts are never bridged into Geode (D8): tighter profiles deny instead of waiting.
   if (permission !== 'bypassPermissions') args.push('--permission-prompts', 'none');
   if (options.model) args.push('--model', options.model);
@@ -82,7 +85,13 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
   let initSeen = false;
   let decided: { status: RunStatus; error?: RunError } | undefined;
   let limit: RunError | undefined;
-  const outcome = await streamJsonl(detection.path, claudeArgs(options, sessionId), {
+  let mcpDir: string | undefined;
+  try {
+    // Pass the empty MCP config by file so Windows .cmd shims never see double quotes in argv.
+    mcpDir = await temporaryFolder('geode-code-claude-');
+    const mcpConfig = join(mcpDir, 'mcp.json');
+    writeFileSync(mcpConfig, '{"mcpServers":{}}');
+    const outcome = await streamJsonl(detection.path, claudeArgs(options, sessionId, mcpConfig), {
     cwd: options.cwd, env: scrubEnv('claude', options.env), stdin: options.prompt, signal: options.signal,
     onObject(event, control) {
       const type = str(event.type);
@@ -172,7 +181,10 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
       }
     },
   });
-  return settle(state, outcome, decided ?? (limit ? { status: 'failed', error: limit } : undefined), NAME);
+    return settle(state, outcome, decided ?? (limit ? { status: 'failed', error: limit } : undefined), NAME);
+  } finally {
+    if (mcpDir) rmSync(mcpDir, { recursive: true, force: true });
+  }
 }
 
 export const claudeAdapter: HarnessAdapter = {

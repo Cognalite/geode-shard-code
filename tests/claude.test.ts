@@ -3,8 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claudeArgs, detectClaude, runClaude } from '../server/harness/claude';
 import { capture } from '../server/harness/run';
-import { groupAlive } from '../server/platform/process-tree';
-import { alive, cleanupTemps, collect, fakeHarnesses, repo, tempDir, waitFor } from './helpers';
+import { alive, cleanupTemps, collect, fakeHarnesses, groupAlive, repo, systemPath, tempDir, waitFor } from './helpers';
 
 afterAll(cleanupTemps);
 const SESSION = '3f2b9c1e-8a4d-4f6b-9c2e-7d1a5b3e9f00';
@@ -14,7 +13,7 @@ describe('Claude Code detection', () => {
     const fake = fakeHarnesses({ only: ['claude'] });
     const detection = await detectClaude({ env: fake.env });
     expect(detection).toMatchObject({ harness: 'claude', installed: true, usable: true, version: '2.1.310', auth: { mode: 'plan', detail: 'max' } });
-    expect(detection.path).toBe(join(fake.bin, 'claude'));
+    expect(detection.path).toBe(fake.path('claude'));
   });
 
   test('a missing CLI is not installed', async () => {
@@ -35,8 +34,8 @@ describe('Claude Code detection', () => {
 
   test('the binary path override is used and validated', async () => {
     const fake = fakeHarnesses({ only: ['claude'] });
-    const env = { ...fake.env, PATH: '/usr/bin:/bin' };
-    expect(await detectClaude({ env, binaryPath: join(fake.bin, 'claude') })).toMatchObject({ usable: true, path: join(fake.bin, 'claude') });
+    const env = { ...fake.env, PATH: systemPath() };
+    expect(await detectClaude({ env, binaryPath: fake.path('claude') })).toMatchObject({ usable: true, path: fake.path('claude') });
     expect(await detectClaude({ env, binaryPath: 'relative/claude' })).toMatchObject({ installed: false, problem: expect.stringContaining('must be absolute') });
     expect(await detectClaude({ env, binaryPath: join(fake.bin, 'missing') })).toMatchObject({ installed: false, problem: expect.stringContaining('not an executable file') });
   });
@@ -255,7 +254,7 @@ describe('Claude routing regressions', () => {
 describe('smoke script isolation (fake CLIs only)', () => {
   test('failed runs and absent output do not prevent the remaining harness checks', async () => {
     const fake = fakeHarnesses();
-    const result = await capture(process.execPath, [join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_SCENARIO: 'apikey-init' }), timeoutMs: 15000 });
+    const result = await capture(process.execPath, ['--preload', join(import.meta.dir, 'setup.ts'), join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_SCENARIO: 'apikey-init', GEODE_CHECKOUT: process.env.GEODE_CHECKOUT! }), timeoutMs: 15000 });
     expect(result.code).toBe(1);
     expect(fake.runs().map(call => call.harness)).toEqual(['claude', 'codex', 'pi']);
     expect(result.stdout).toContain('hello.txt: absent');
@@ -263,7 +262,7 @@ describe('smoke script isolation (fake CLIs only)', () => {
 
   test('unusable harnesses are reported as failures and all three are checked', async () => {
     const fake = fakeHarnesses();
-    const result = await capture(process.execPath, [join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_AUTH: 'signedout' }), timeoutMs: 15000 });
+    const result = await capture(process.execPath, ['--preload', join(import.meta.dir, 'setup.ts'), join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_AUTH: 'signedout', GEODE_CHECKOUT: process.env.GEODE_CHECKOUT! }), timeoutMs: 15000 });
     expect(result.code).toBe(1);
     for (const name of ['Claude Code', 'Codex', 'pi']) expect(result.stdout).toContain(`=== ${name}`);
     expect(fake.runs()).toEqual([]);

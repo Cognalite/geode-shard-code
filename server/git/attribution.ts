@@ -1,6 +1,7 @@
 // Delegation attribution (D4): snapshot the working tree before and after a delegation and
 // distinguish reported writes from changes merely observed during the run.
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { samePath } from '@geode/shard-sdk/server';
 import { git, runGit, type GitOptions } from './exec';
 import { status } from './service';
 
@@ -96,7 +97,7 @@ export function attributeCurrent(now: Snapshot, ledger: DelegationChanges[]): Re
     let found: CurrentAttribution | null = null;
     for (let index = ledger.length - 1; index >= 0 && !found; index--) {
       const entry = ledger[index]!;
-      if (entry.root !== now.root) continue;
+      if (!samePath(entry.root, now.root)) continue;
       const file = entry.files.find(item => item.path === path);
       if (file) found = {
         delegationId: entry.id, harness: entry.harness, source: file.source,

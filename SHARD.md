@@ -2,7 +2,7 @@
 format: 3
 name: Code Mode
 description: Code chats that hand coding to Claude Code, Codex or pi on your own plans, with git status, diffs and worktrees.
-version: 0.4.0
+version: 0.5.0
 ---
 # Code Mode
 
@@ -205,7 +205,7 @@ overwriting. `GET /harnesses` reports detection and plan usage (`?refresh=1` re-
 
 ## Development and tests
 
-A format-3 Native Shard for server SDK 3.1.0 and `@geode/ui` 2.4.0 (chat marks and background jobs). No dependency
+A format-3 Native Shard for server SDK 3.3.0 and `@geode/ui` 2.4.0 (chat marks and background jobs). No dependency
 manifest or lockfile is needed. Use Bun >=1.4.2 and a built Geode checkout:
 
 ```sh

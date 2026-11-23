@@ -1,6 +1,7 @@
 // pi adapter: `pi -p --mode json` on the ChatGPT (`openai-codex`) provider (verified against pi 0.85.1).
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { temporaryFolder } from '@geode/shard-sdk/server';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { scrubEnv } from './env';
@@ -88,7 +89,7 @@ export async function runPi(options: RunOptions): Promise<RunResult> {
     if (exported.code !== 0 || piAuth(exported.stdout).mode !== 'plan' || !isObject(auth) || !str(auth.credentials)) {
       return refused('pi', options, { code: 'billing_unverified', message: 'pi could not export the current ChatGPT access token without refreshing; sign in with pi before delegating.' });
     }
-    isolated = mkdtempSync(join(tmpdir(), 'geode-code-pi-auth-'));
+    isolated = await temporaryFolder('geode-code-pi-auth-');
     // This is an access-token snapshot: disable pi's refresh scheduling, and let the service reject expiry.
     writeFileSync(join(isolated, 'auth.json'), JSON.stringify({ [PI_PROVIDER]: { type: 'oauth', access: auth.credentials, refresh: '', expires: Number.MAX_SAFE_INTEGER } }), { mode: 0o600 });
     const env = { ...sourceEnv, PI_CODING_AGENT_DIR: isolated };
@@ -96,7 +97,7 @@ export async function runPi(options: RunOptions): Promise<RunResult> {
     if (options.signal?.aborted) return refused('pi', options, { code: 'cancelled', message: 'The delegation was stopped before it started.' });
     if (check.code !== 0 || piAuth(check.stdout).mode !== 'plan') return refused('pi', options, { code: 'billing_unverified', message: 'pi could not confirm ChatGPT OAuth in its isolated configuration.' });
     // Sessions outlive the disposable credentials and stay separate from the owner's pi configuration.
-    const key = createHash('sha256').update(sourceEnv.HOME ?? homedir()).update('\0').update(resolve(options.cwd)).digest('hex');
+    const key = createHash('sha256').update(sourceEnv.HOME ?? sourceEnv.USERPROFILE ?? homedir()).update('\0').update(resolve(options.cwd)).digest('hex');
     const sessionDir = join(tmpdir(), `geode-code-pi-sessions-${key}`);
     mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
     return await runIsolatedPi(options, detection.path, env, sessionDir);

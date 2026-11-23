@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { samePath } from '@geode/shard-sdk/server';
 import { GitError, failure, git, runGit, type GitOptions } from './exec';
 import { checkBranchName, requireRoot } from './service';
 
@@ -29,7 +30,7 @@ export async function worktrees(folder: string, options: Signal = {}): Promise<W
     if (!field) { if (current) list.push(current); current = undefined; continue; }
     const space = field.indexOf(' ');
     const key = space === -1 ? field : field.slice(0, space), value = space === -1 ? '' : field.slice(space + 1);
-    if (key === 'worktree') current = { path: value, head: null, branch: null, detached: false, bare: false, locked: false, prunable: false, main: list.length === 0 };
+    if (key === 'worktree') current = { path: resolve(value), head: null, branch: null, detached: false, bare: false, locked: false, prunable: false, main: list.length === 0 };
     else if (!current) continue;
     else if (key === 'HEAD') current.head = /^0+$/.test(value) ? null : value;
     else if (key === 'branch') current.branch = value.replace(/^refs\/heads\//, '');
@@ -69,7 +70,7 @@ export async function createWorktree(folder: string, request: { name: string; br
   const result = await runGit(root, args, options);
   if (result.code !== 0) throw failure(args, result, /already (checked out|used by worktree)/i.test(result.stderr) ? 'branch_checked_out' : 'git_failed');
   const real = await realpath(path);
-  const created = (await worktrees(root, options)).find(tree => tree.path === real || tree.path === path);
+  const created = (await worktrees(root, options)).find(tree => samePath(tree.path, real) || samePath(tree.path, path));
   if (!created) throw new GitError('git_failed', `git did not report the new worktree at ${path}.`);
   return created;
 }
@@ -95,7 +96,7 @@ export async function cleanupWorktrees(folder: string, request: { branchPrefix?:
     for (const tree of list) {
       const entry = (reason: string) => ({ path: tree.path, branch: tree.branch, reason });
       if (tree.main || tree.bare) continue;
-      if (tree.path === root) { report.kept.push(entry('current folder')); continue; }
+      if (samePath(tree.path, root)) { report.kept.push(entry('current folder')); continue; }
       if (tree.locked) { report.kept.push(entry('locked')); continue; }
       if (options.reserve) {
         const release = options.reserve(tree.path);

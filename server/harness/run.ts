@@ -1,23 +1,21 @@
-// Shared process plumbing for adapters: binary lookup, bounded capture and JSONL streaming.
-import { accessSync, constants, statSync } from 'node:fs';
+// Shared harness process helpers: binary lookup, bounded short captures and JSONL stream runners.
 import { isAbsolute } from 'node:path';
-import { spawnTree } from '../platform/process-tree';
+import { findExecutable, runProgram, startProgram, type ShardProgram } from '@geode/shard-sdk/server';
 import type { RunError } from './types';
 
-export class BinaryError extends Error {}
+export class BinaryError extends Error {
+  constructor(message: string) { super(message); }
+}
 
-/** The override path (must be an executable file) or a PATH lookup of `name`. */
 export function resolveBinary(name: string, override: string | undefined, env: Record<string, string | undefined>): string {
   const wanted = override?.trim();
   if (wanted) {
     if (!isAbsolute(wanted)) throw new BinaryError(`The ${name} path override must be absolute: ${wanted}`);
-    try {
-      if (!statSync(wanted).isFile()) throw new Error('not a file');
-      if (process.platform !== 'win32') accessSync(wanted, constants.X_OK);
-    } catch { throw new BinaryError(`The ${name} path override is not an executable file: ${wanted}`); }
-    return wanted;
+    const found = findExecutable(wanted, { env });
+    if (!found) throw new BinaryError(`The ${name} path override is not an executable file: ${wanted}`);
+    return found;
   }
-  const found = Bun.which(name, { PATH: env.PATH ?? env.Path ?? '' });
+  const found = findExecutable(name, { env });
   if (!found) throw new BinaryError(`${name} was not found on PATH.`);
   return found;
 }
@@ -34,24 +32,12 @@ export type Captured = { code: number | null; stdout: string; stderr: string; ti
 
 /** Run a short command (version, auth status) with bounded output and a deadline. */
 export async function capture(command: string, args: string[], options: { cwd?: string; env: Record<string, string>; timeoutMs?: number; signal?: AbortSignal; stdin?: string }): Promise<Captured> {
-  const tree = spawnTree(command, args, { cwd: options.cwd ?? process.cwd(), env: options.env });
-  const stdout = new Tail(256 * 1024), stderr = new Tail(64 * 1024);
-  tree.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => stdout.push(chunk));
-  tree.child.stderr!.setEncoding('utf8').on('data', (chunk: string) => stderr.push(chunk));
-  tree.child.stdin!.on('error', () => {});
-  tree.child.stdin!.end(options.stdin ?? '');
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; void tree.stop(500); }, options.timeoutMs ?? 15_000);
-  const abort = () => void tree.stop(500);
-  options.signal?.addEventListener('abort', abort, { once: true });
-  if (options.signal?.aborted) abort();
-  try {
-    const code = await tree.exited;
-    return { code, stdout: stdout.toString(), stderr: stderr.toString(), timedOut };
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', abort);
-  }
+  const result = await runProgram(command, args, {
+    cwd: options.cwd ?? process.cwd(), env: options.env,
+    ...(options.stdin !== undefined ? { input: options.stdin } : {}),
+    timeoutMs: options.timeoutMs ?? 15_000, graceMs: 500, signal: options.signal, maxOutputBytes: 256 * 1024,
+  });
+  return { code: result.code, stdout: result.stdout, stderr: result.stderr.slice(-64 * 1024), timedOut: result.timedOut };
 }
 
 export type StreamControl = {
@@ -79,20 +65,20 @@ export async function streamJsonl(command: string, args: string[], options: {
   cwd: string; env: Record<string, string>; stdin: string; signal?: AbortSignal;
   onObject(value: Record<string, unknown>, control: StreamControl): void;
 }): Promise<StreamOutcome> {
-  let tree;
-  try { tree = spawnTree(command, args, { cwd: options.cwd, env: options.env }); }
-  catch (error) { return { exitCode: null, stderrTail: '', cancelled: false, invalidLines: 0, spawnError: error instanceof Error ? error.message : String(error) }; }
+  let program: ShardProgram;
+  try {
+    program = startProgram(command, args, { cwd: options.cwd, env: options.env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', graceMs: 500 });
+  } catch (error) {
+    return { exitCode: null, stderrTail: '', cancelled: false, invalidLines: 0, spawnError: error instanceof Error ? error.message : String(error) };
+  }
   const stderr = new Tail(8 * 1024);
-  const stdoutClosed = new Promise(resolve => tree.child.stdout!.once('close', resolve));
-  let spawnError: string | undefined;
-  tree.child.once('error', error => { spawnError = error.message; });
   let halted: StreamOutcome['halted'];
   let cancelled = false, invalidLines = 0;
   const control: StreamControl = {
     halt(status, error) {
       if (halted || cancelled) return;
       halted = { status, error };
-      void tree.stop(500);
+      void program.stop(500);
     },
   };
   let buffer = '', skipping = false;
@@ -106,7 +92,7 @@ export async function streamJsonl(command: string, args: string[], options: {
     try { options.onObject(value as Record<string, unknown>, control); }
     catch (error) { control.halt('failed', { code: 'adapter_error', message: error instanceof Error ? error.message : String(error) }); }
   };
-  tree.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+  const consume = (chunk: string) => {
     let start = 0;
     for (let index = chunk.indexOf('\n'); index !== -1; index = chunk.indexOf('\n', start)) {
       const piece = chunk.slice(start, index);
@@ -117,19 +103,35 @@ export async function streamJsonl(command: string, args: string[], options: {
     if (skipping) return;
     buffer += chunk.slice(start);
     if (buffer.length > MAX_LINE) { buffer = ''; skipping = true; invalidLines++; }
-  });
-  tree.child.stderr!.setEncoding('utf8').on('data', (chunk: string) => stderr.push(chunk));
-  tree.child.stdin!.on('error', () => {});
-  tree.child.stdin!.end(options.stdin);
-  const abort = () => { if (!halted) cancelled = true; void tree.stop(500); };
+  };
+  const stdoutDone = (async () => {
+    if (!program.stdout) return;
+    const decoder = new TextDecoder();
+    for await (const raw of program.stdout) consume(decoder.decode(raw, { stream: true }));
+    const rest = decoder.decode();
+    if (rest) consume(rest);
+  })().catch(() => {});
+  const stderrDone = (async () => {
+    if (!program.stderr) return;
+    const decoder = new TextDecoder();
+    for await (const raw of program.stderr) stderr.push(decoder.decode(raw, { stream: true }));
+    const rest = decoder.decode();
+    if (rest) stderr.push(rest);
+  })().catch(() => {});
+  if (program.stdin) {
+    void Promise.resolve().then(async () => {
+      try { await program.stdin!.write(options.stdin); await program.stdin!.end(); } catch { /* The CLI may exit without reading. */ }
+    });
+  }
+  const abort = () => { if (!halted) cancelled = true; void program.stop(500); };
   options.signal?.addEventListener('abort', abort, { once: true });
   if (options.signal?.aborted) abort();
   try {
-    const exitCode = await tree.exited;
+    const exit = await program.exited;
     // Let buffered stdout drain; a descendant that escaped the group must not hold the run open.
-    await Promise.race([stdoutClosed, Bun.sleep(2000)]);
+    await Promise.race([Promise.all([stdoutDone, stderrDone]), Bun.sleep(2000)]);
     if (buffer && !skipping) dispatch(buffer);
-    return { exitCode, stderrTail: stderr.toString(), cancelled, halted, invalidLines, ...(spawnError ? { spawnError } : {}) };
+    return { exitCode: exit.code, stderrTail: stderr.toString(), cancelled, halted, invalidLines };
   } finally {
     options.signal?.removeEventListener('abort', abort);
   }

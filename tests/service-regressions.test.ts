@@ -8,9 +8,8 @@ import { defaultSettings } from '../server/settings';
 import { memoryKV } from '../server/store';
 import { emptyUsage, type HarnessAdapter, type HarnessId, type RunResult } from '../server/harness/types';
 import { codexAdapter } from '../server/harness/codex';
-import { groupAlive } from '../server/platform/process-tree';
 import { readFileSync } from 'node:fs';
-import { alive, fakeHarnesses, tempDir, waitFor, cleanupTemps, repo } from './helpers';
+import { alive, fakeHarnesses, groupAlive, tempDir, waitFor, cleanupTemps, repo } from './helpers';
 
 afterAll(cleanupTemps);
 const result = (): RunResult => ({ harness: 'claude', status: 'completed', text: 'Done', truncated: false, filesTouched: [], usage: emptyUsage(), rateLimits: [], durationMs: 1, exitCode: 0 });

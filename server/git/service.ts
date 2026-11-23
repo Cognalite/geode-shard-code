@@ -117,6 +117,7 @@ export async function diff(folder: string, options: Signal & { paths?: string[];
   const out: FileDiff[] = [];
   for (const file of current.files) {
     if (wanted && !wanted.has(file.path)) continue;
+    // Git special-cases "/dev/null" in --no-index on every OS; os.devNull (\\.\nul) fails on Windows.
     const args = file.status === 'untracked'
       ? ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', '/dev/null', file.path]
       : ['diff', current.head ?? EMPTY_TREE, '--no-renames', '--no-color', '--no-ext-diff', '--', `:(literal)${file.path}`];

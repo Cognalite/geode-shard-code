@@ -2,11 +2,12 @@
 import { scrubEnv } from './env';
 import { capture, isObject, num, resolveBinary, str, streamJsonl } from './run';
 import { RunState, refused, settle } from './state';
-import { spawnTree } from '../platform/process-tree';
+import { startProgram } from '@geode/shard-sdk/server';
 import { EFFORTS, PERMISSION_PROFILES, emptyUsage, type DetectOptions, type Detection, type FileKind, type HarnessAdapter, type RateLimitReport, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
 
 const NAME = 'Codex';
-const toml = (value: string | boolean) => typeof value === 'boolean' ? String(value) : JSON.stringify(value);
+// TOML literal strings avoid double quotes in argv, which Windows .cmd shims refuse.
+const toml = (value: string | boolean) => typeof value === 'boolean' ? String(value) : value.includes("'") ? JSON.stringify(value) : `'${value}'`;
 
 /** CLI arguments for one run; `-` reads the prompt from stdin. */
 export function codexArgs(options: RunOptions): string[] {
@@ -150,11 +151,11 @@ export async function codexPlanUsage(options: DetectOptions = {}, timeoutMs = 15
   if (options.signal?.aborted) return [];
   const env = scrubEnv('codex', options.env);
   const path = resolveBinary('codex', options.binaryPath, env);
-  const tree = spawnTree(path, ['app-server'], { cwd: process.cwd(), env });
+  const program = startProgram(path, ['app-server'], { cwd: process.cwd(), env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', graceMs: 500 });
   const responses = new Map<number, Record<string, unknown>>();
   let buffer = '';
   const done = new Promise<void>(resolve => {
-    tree.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+    const consume = (chunk: string) => {
       buffer += chunk;
       if (buffer.length > 4 * 1024 * 1024) buffer = buffer.slice(-1024 * 1024);
       let index;
@@ -166,25 +167,34 @@ export async function codexPlanUsage(options: DetectOptions = {}, timeoutMs = 15
         } catch { /* notifications and logs */ }
         if (responses.has(2) && responses.has(3)) resolve();
       }
-    });
-    void tree.exited.then(() => resolve());
+    };
+    void (async () => {
+      if (program.stdout) {
+        const decoder = new TextDecoder();
+        for await (const raw of program.stdout) consume(decoder.decode(raw, { stream: true }));
+        const rest = decoder.decode();
+        if (rest) consume(rest);
+      }
+    })().catch(() => {}).finally(() => resolve());
+    void program.exited.then(() => resolve());
   });
-  tree.child.stderr!.resume();
-  tree.child.stdin!.on('error', () => {});
-  const send = (value: unknown) => tree.child.stdin!.write(`${JSON.stringify(value)}\n`);
-  send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'geode-code-mode', version: '1.0.0' } } });
-  send({ method: 'initialized' });
-  send({ id: 2, method: 'account/read', params: {} });
-  send({ id: 3, method: 'account/rateLimits/read' });
-  const abort = () => void tree.stop(500);
+  if (program.stderr) void (async () => { try { for await (const _ of program.stderr!) {} } catch {} })();
+  const payload = [
+    { id: 1, method: 'initialize', params: { clientInfo: { name: 'geode-code-mode', version: '1.0.0' } } },
+    { method: 'initialized' },
+    { id: 2, method: 'account/read', params: {} },
+    { id: 3, method: 'account/rateLimits/read' },
+  ].map(value => `${JSON.stringify(value)}\n`).join('');
+  if (program.stdin) void Promise.resolve().then(async () => { try { await program.stdin!.write(payload); await program.stdin!.flush(); } catch {} });
+  const abort = () => void program.stop(500);
   options.signal?.addEventListener('abort', abort, { once: true });
   if (options.signal?.aborted) abort();
   try {
     await Promise.race([done, Bun.sleep(timeoutMs)]);
   } finally {
     options.signal?.removeEventListener('abort', abort);
-    tree.child.stdin!.end();
-    await tree.stop(500);
+    try { await program.stdin?.end(); } catch {}
+    await program.stop(500);
   }
   const account = responses.get(2)?.result;
   if (!isObject(account) || !isObject(account.account) || account.account.type !== 'chatgpt') return [];

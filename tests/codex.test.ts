@@ -2,9 +2,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexArgs, codexPlanUsage, detectCodex, runCodex } from '../server/harness/codex';
-import { groupAlive } from '../server/platform/process-tree';
 import type { RateLimitReport } from '../server/harness/types';
-import { alive, cleanupTemps, collect, fakeHarnesses, repo, tempDir, waitFor } from './helpers';
+import { alive, cleanupTemps, collect, fakeHarnesses, groupAlive, repo, tempDir, waitFor } from './helpers';
 
 afterAll(cleanupTemps);
 const THREAD = '01a16c36-ffbb-7ed3-8971-18fb9738d57f';
@@ -49,7 +48,7 @@ describe('Codex runs', () => {
     expect(result.sessionId).toMatch(/^01a16c36-/);
     expect(events).toContainEqual({ type: 'progress', text: expect.stringContaining('Running: /bin/bash -lc') });
     const [call] = fake.runs();
-    expect(call!.argv).toEqual(['exec', '--json', '-c', 'model_provider="openai"', '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', '-']);
+    expect(call!.argv).toEqual(['exec', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', '-']);
     expect(call!.stdin).toBe('Create hello.txt containing hi');
   });
 
@@ -57,17 +56,17 @@ describe('Codex runs', () => {
     const fake = fakeHarnesses({ only: ['codex'] });
     const result = await runCodex({ prompt: 'Replace hello.txt', cwd: repo(), resume: THREAD, env: fake.env });
     expect(result).toMatchObject({ status: 'completed', sessionId: THREAD, filesTouched: ['hello.txt'] });
-    expect(fake.runs()[0]!.argv).toEqual(['exec', 'resume', '--json', '-c', 'model_provider="openai"', '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', THREAD, '-']);
+    expect(fake.runs()[0]!.argv).toEqual(['exec', 'resume', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', THREAD, '-']);
   });
 
   test('sandbox profiles, network, model and effort map to config overrides', () => {
     expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'workspace-write', network: true, model: 'gpt-6.1-sol', effort: 'high' })).toEqual([
-      'exec', '--json', '-c', 'model_provider="openai"', '--skip-git-repo-check', '--ignore-rules',
-      '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', '-c', 'sandbox_workspace_write.network_access=true',
-      '-m', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="high"', '-',
+      'exec', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules',
+      '-c', "sandbox_mode='workspace-write'", '-c', "approval_policy='never'", '-c', 'sandbox_workspace_write.network_access=true',
+      '-m', 'gpt-6.1-sol', '-c', "model_reasoning_effort='high'", '-',
     ]);
     expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'workspace-write' })).toContain('sandbox_workspace_write.network_access=false');
-    expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'read-only' })).toEqual(['exec', '--json', '-c', 'model_provider="openai"', '--skip-git-repo-check', '--ignore-rules', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"', '-']);
+    expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'read-only' })).toEqual(['exec', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules', '-c', "sandbox_mode='read-only'", '-c', "approval_policy='never'", '-']);
   });
 
   test('a failed turn reports the inner API message', async () => {

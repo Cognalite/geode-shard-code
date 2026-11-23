@@ -1,13 +1,13 @@
 // Real-server journeys: the built Geode at GEODE_CHECKOUT runs this repository's committed HEAD as a
 // Native Shard, with fake harness CLIs set as binary overrides (no real harness ever runs).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { GeodeFixture, TestModelRequest, TestModelTurn } from '@geode/shard-sdk/testing';
 import { CODING_PROMPT } from '../server/prompt';
 import { defaultSettings } from '../server/settings';
-import { alive, cleanupTemps, git, repo, tempDir } from './helpers';
+import { alive, cleanupTemps, fakeExecutablePath, git, repo, tempDir, writeFakeExecutable } from './helpers';
 
 const { startGeode } = await import(pathToFileURL(join(process.env.GEODE_CHECKOUT!, 'dist/sdk/testing.js')).href);
 const CHECKOUT = process.env.GEODE_CHECKOUT!;
@@ -23,11 +23,7 @@ afterAll(async () => { await geode?.stop(); cleanupTemps(); });
 /** Fake CLIs as absolute binary overrides; `vars` are baked into the wrappers. */
 function wrappers(vars: Record<string, string>) {
   bin ??= tempDir('code-mode-journey-bin-');
-  const env = Object.entries(vars).map(([name, value]) => `${name}='${value}' `).join('');
-  for (const harness of ['claude', 'codex', 'pi']) {
-    writeFileSync(join(bin, harness), `#!/bin/sh\n${env}exec "${process.execPath}" "${FAKE}" ${harness} "$@"\n`);
-    chmodSync(join(bin, harness), 0o755);
-  }
+  for (const harness of ['claude', 'codex', 'pi']) writeFakeExecutable(bin, harness, FAKE, harness, vars);
 }
 
 async function route<T = any>(path: string, init?: RequestInit & { json?: unknown }, fixture: ServerFixture = geode): Promise<{ status: number; body: T; headers: Headers }> {
@@ -76,11 +72,13 @@ else {
   const flag = name => args[args.indexOf(name) + 1];
   const session = args.includes('--resume') ? flag('--resume') : flag('--session-id');
   appendFileSync(root + '/calls', JSON.stringify({ args, stdin, session }) + '\\n');
+  const jsonEscape = value => JSON.stringify(value).slice(1, -1);
+  const cwdSlash = jsonEscape(process.cwd() + ${JSON.stringify(sep)}), cwd = jsonEscape(process.cwd());
   const lines = readFileSync(${JSON.stringify(join(import.meta.dir, 'fixtures/claude/start.jsonl'))}, 'utf8').trim().split('\\n')
-    .map(line => line.replaceAll('{{cwd}}', process.cwd()).replaceAll('{{session}}', session));
+    .map(line => line.replaceAll('{{cwd}}/', cwdSlash).replaceAll('{{cwd}}', cwd).replaceAll('{{session}}', session));
   const out = value => console.log(typeof value === 'string' ? value : JSON.stringify(value));
   out(lines[0]);
-  const child = spawn('sleep', ['300'], { stdio: 'ignore' });
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   child.unref();
   writeFileSync(root + '/pids', JSON.stringify([process.pid, child.pid]));
   let progress = '';
@@ -94,8 +92,7 @@ else {
   const result = JSON.parse(lines.at(-1)); result.result = 'Journey job finished; hello.txt contains hi.'; out(result);
 }
 `);
-  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${script}" claude "$@"\n`);
-  chmodSync(join(bin, 'claude'), 0o755);
+  writeFakeExecutable(bin, 'claude', script, 'claude');
   return {
     release: () => writeFileSync(join(control, 'release'), 'yes'),
     progress: (text: string) => writeFileSync(join(control, 'progress'), text),
@@ -129,7 +126,7 @@ beforeAll(async () => {
   wrappers({ FAKE_WRITE: 'hello.txt=hi\\n' });
   geode = await startGeode({ shards: [{ path: ROOT, trust: 'native' }] });
   const settings = defaultSettings();
-  for (const id of ['claude', 'codex', 'pi'] as const) settings.harnesses[id].binaryPath = join(bin, id);
+  for (const id of ['claude', 'codex', 'pi'] as const) settings.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
   expect((await route('/settings/code', { method: 'PUT', json: settings })).status).toBe(200);
   project = repo({ 'README.md': '# Demo\n', 'src/app.ts': 'export const answer = 42;\n' });
 }, 180_000);
@@ -434,7 +431,7 @@ describe('the Code Mode interface in WebKit', () => {
     // A code chat with a delegation's changes and an owner edit.
     wrappers({ FAKE_WRITE: 'src/parser.ts=export function parse(text: string) { return text.trim() }\\n;docs/notes.md=# Parser notes\\n\\nTrim input before parsing.\\n' });
     const settings = (await route('/settings/code')).body;
-    for (const id of ['claude', 'codex', 'pi']) settings.harnesses[id].binaryPath = join(bin, id);
+    for (const id of ['claude', 'codex', 'pi']) settings.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
     expect((await route('/settings/code', { method: 'PUT', json: settings })).status).toBe(200);
     const chatId = await createChat('Parser cleanup', project, ['code']);
     const callId = crypto.randomUUID();
@@ -738,7 +735,7 @@ describe('D3 server restart', () => {
       const first = await harness.start(true);
       let fixture = first.fixture;
       const settings = defaultSettings();
-      for (const id of ['claude', 'codex', 'pi'] as const) settings.harnesses[id].binaryPath = join(bin, id);
+      for (const id of ['claude', 'codex', 'pi'] as const) settings.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
       expect((await route('/settings/code', { method: 'PUT', json: settings }, fixture)).status).toBe(200);
       const folder = repo();
       const chatId = await createChat('Interrupted across restart', folder, ['code'], fixture);

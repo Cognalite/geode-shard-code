@@ -4,7 +4,7 @@
 // tool's job hand-off (see `server/handoff.ts`), which binds each delegation to a Geode job.
 import { createHash, randomBytes } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
-import type { Json, ShardJob, ShardJobOutcome } from '@geode/shard-sdk/server';
+import { samePath, type Json, type ShardJob, type ShardJobOutcome } from '@geode/shard-sdk/server';
 import { attribute, snapshot, type DelegationChanges, type Snapshot } from './git/attribution';
 import { repositoryRoot } from './git/service';
 import { cleanupWorktrees, createWorktree, worktrees, worktreeSlug } from './git/worktrees';
@@ -176,7 +176,7 @@ export class DelegationService {
   async list(filter: { chatId?: string; root?: string } = {}, signal?: AbortSignal): Promise<DelegationRecord[]> {
     const stored = (await this.kv.list(RECORD, signal)).map(entry => entry.value as DelegationRecord).filter(Boolean);
     const merged = stored.map(record => this.live.get(record.id)?.record ?? this.unsaved.get(record.id) ?? record);
-    return merged.filter(record => (!filter.chatId || record.chatId === filter.chatId) && (!filter.root || record.root === filter.root)).reverse().map(record => structuredClone(record));
+    return merged.filter(record => (!filter.chatId || record.chatId === filter.chatId) && (!filter.root || (record.root !== null && samePath(record.root, filter.root)))).reverse().map(record => structuredClone(record));
   }
 
   running(): RunningDelegation[] { return this.locks.running(); }
@@ -395,16 +395,16 @@ export class DelegationService {
     if (!chatRoot) throw new CodeError('not_a_repository', 'Worktrees need a git repository; this chat folder is not one. Leave out `worktree` to work in the folder.', 409);
     if (wanted && /^[/\\]|^[A-Za-z]:[/\\]/.test(wanted)) {
       const target = await realpath(wanted).catch(() => wanted);
-      const tree = (await worktrees(chatRoot, { signal })).find(item => item.path === target);
+      const tree = (await worktrees(chatRoot, { signal })).find(item => samePath(item.path, target));
       if (!tree) throw new CodeError('unknown_worktree', `${wanted} is not a worktree of ${chatRoot}. List worktrees with git_status, or pass a name to create one.`, 404);
-      return { folder: tree.path, ...(tree.path !== chatRoot ? { worktree: { path: tree.path, branch: tree.branch, created: false } } : {}), undo: async () => {} };
+      return { folder: tree.path, ...(!samePath(tree.path, chatRoot) ? { worktree: { path: tree.path, branch: tree.branch, created: false } } : {}), undo: async () => {} };
     }
     const name = wanted || `${worktreeSlug(title).slice(0, 32) || 'delegation'}-${id.slice(-4)}`;
     const tree = await createWorktree(chatRoot, { name, branchPrefix: settings.worktrees.branchPrefix, location: settings.worktrees.location }, { signal });
     return { folder: tree.path, worktree: { path: tree.path, branch: tree.branch, created: true }, undo: async () => {} };
   }
 
-  private sessionKey(chatId: string, harness: HarnessId, folder: string) { return `${SESSION}${chatId}:${harness}:${digest(folder)}`; }
+  private sessionKey(chatId: string, harness: HarnessId, folder: string) { return `${SESSION}${chatId}:${harness}:${digest(process.platform === 'win32' ? folder.toLowerCase() : folder)}`; }
 
   async usage(signal?: AbortSignal): Promise<Partial<Record<HarnessId, { at: number; reports: RateLimitReport[] }>>> {
     const out: Partial<Record<HarnessId, { at: number; reports: RateLimitReport[] }>> = {};

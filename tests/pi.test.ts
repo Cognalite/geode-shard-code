@@ -2,8 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { detectPi, piArgs, runPi } from '../server/harness/pi';
-import { groupAlive } from '../server/platform/process-tree';
-import { alive, cleanupTemps, collect, fakeHarnesses, repo, tempDir, waitFor } from './helpers';
+import { alive, cleanupTemps, collect, fakeHarnesses, groupAlive, repo, tempDir, waitFor } from './helpers';
 
 afterAll(cleanupTemps);
 const DISCOVERY = ['--offline', '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes'];

@@ -1,5 +1,5 @@
 // Ordinary owner `git` processes with bounded output, cancellation and no prompts.
-import { spawnTree } from '../platform/process-tree';
+import { startProgram, type ShardProgram } from '@geode/shard-sdk/server';
 
 export class GitError extends Error {
   constructor(readonly code: string, message: string, readonly stderr = '') { super(message); }
@@ -29,47 +29,62 @@ const baseEnv = (extra: Record<string, string | undefined> = {}) => {
 
 export async function runGit(cwd: string, args: string[], options: GitOptions = {}): Promise<GitResult> {
   if (options.signal?.aborted) throw new GitError('cancelled', 'The git operation was cancelled.');
-  let tree;
+  let program: ShardProgram;
   try {
-    tree = spawnTree('git', args, { cwd, env: baseEnv(options.env) });
+    program = startProgram('git', args, {
+      cwd, env: baseEnv(options.env),
+      stdin: options.stdin !== undefined ? 'pipe' : 'ignore', stdout: 'pipe', stderr: 'pipe', graceMs: 0,
+    });
   } catch (error) {
     throw new GitError('git_unavailable', `git could not start: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const child = tree.child;
-  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
-  let spawnError: Error | undefined;
-  child.once('error', error => { spawnError = error; });
   const max = options.maxBytes ?? 32 * 1024 * 1024;
-  const chunks: Buffer[] = [];
+  const chunks: Uint8Array[] = [];
   let size = 0, truncated = false;
   let stderr = '';
-  child.stdout!.on('data', (chunk: Buffer) => {
-    if (truncated) return;
-    if (size + chunk.byteLength > max) {
-      chunks.push(chunk.subarray(0, max - size));
-      size = max;
-      truncated = true;
-      void tree.stop(0);
-      return;
-    }
-    chunks.push(chunk);
-    size += chunk.byteLength;
-  });
+  const stdoutDone = (async () => {
+    const reader = program.stdout?.getReader();
+    if (!reader) return;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (size + value.byteLength > max) {
+          chunks.push(value.subarray(0, max - size));
+          size = max;
+          truncated = true;
+          void program.stop(0);
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        chunks.push(value);
+        size += value.byteLength;
+      }
+    } catch { /* Stopped early */ }
+    finally { reader.releaseLock(); }
+  })();
   // Drain both pipes concurrently, keeping only the stderr tail.
-  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-16_384); });
-  child.stdin!.on('error', () => {});
-  child.stdin!.end(options.stdin ?? '');
-  const stop = () => { void tree.stop(0); };
+  const stderrDone = (async () => {
+    if (!program.stderr) return;
+    const decoder = new TextDecoder();
+    for await (const raw of program.stderr) stderr = (stderr + decoder.decode(raw, { stream: true })).slice(-16_384);
+    const rest = decoder.decode();
+    if (rest) stderr = (stderr + rest).slice(-16_384);
+  })().catch(() => {});
+  if (options.stdin !== undefined && program.stdin) {
+    void Promise.resolve().then(async () => {
+      try { await program.stdin!.write(options.stdin!); await program.stdin!.end(); } catch { /* git may exit without reading. */ }
+    });
+  }
+  const stop = () => { void program.stop(0); };
   const timer = setTimeout(stop, options.timeoutMs ?? 60_000);
   options.signal?.addEventListener('abort', stop, { once: true });
   if (options.signal?.aborted) stop();
   try {
-    const code = await tree.exited;
-    await closed;
+    const [exit] = await Promise.all([program.exited, stdoutDone, stderrDone]);
     if (options.signal?.aborted) throw new GitError('cancelled', 'The git operation was cancelled.');
-    if (spawnError) throw new GitError('git_unavailable', `git could not start: ${spawnError.message}`);
     const stdout = Buffer.concat(chunks).toString('utf8');
-    return { code: truncated ? 0 : code ?? 1, stdout, stderr, truncated };
+    return { code: truncated ? 0 : exit.code ?? 1, stdout, stderr, truncated };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', stop);

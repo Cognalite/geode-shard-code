@@ -1,13 +1,12 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { attribute, attributeCurrent, snapshot } from '../server/git/attribution';
 import { GitError, runGit } from '../server/git/exec';
-import { groupAlive } from '../server/platform/process-tree';
 import { branches, commit, createBranch, diff, push, repositoryRoot, status, switchBranch } from '../server/git/service';
 import { cleanupWorktrees, createWorktree, worktreePath, worktrees, worktreeSlug } from '../server/git/worktrees';
 import { FolderBusyError, FolderLocks } from '../server/delegations';
-import { alive, cleanupTemps, git, repo, tempDir, waitFor } from './helpers';
+import { alive, cleanupTemps, git, groupAlive, repo, tempDir, testOn, waitFor } from './helpers';
 
 afterAll(cleanupTemps);
 const code = async (promise: Promise<unknown>) => { try { await promise; return 'resolved'; } catch (error) { return (error as GitError).code; } };
@@ -171,7 +170,7 @@ describe('worktrees', () => {
     const dir = repo();
     const created = await createWorktree(dir, { name: 'Fix Login Bug!', branchPrefix: 'geode/' });
     expect(created).toMatchObject({ branch: 'geode/fix-login-bug', main: false, detached: false });
-    expect(created.path).toBe(realpathSync(join(dir, '..', `${dir.split('/').at(-1)}-worktrees`, 'fix-login-bug')));
+    expect(created.path).toBe(realpathSync(join(dir, '..', `${basename(dir)}-worktrees`, 'fix-login-bug')));
     expect((await worktrees(created.path)).map(tree => [tree.branch, tree.main])).toEqual([['main', true], ['geode/fix-login-bug', false]]);
     expect(await code(createWorktree(dir, { name: 'fix login bug', branchPrefix: 'geode/' }))).toBe('worktree_exists');
     expect(await code(createWorktree(dir, { name: '***' }))).toBe('invalid_name');
@@ -179,8 +178,9 @@ describe('worktrees', () => {
   });
 
   test('a configured location nests by repository name', () => {
-    expect(worktreePath('/src/app', 'task', '/var/wt')).toBe('/var/wt/app/task');
-    expect(worktreePath('/src/app', 'task')).toBe('/src/app-worktrees/task');
+    const app = resolve('/src/app'), wt = resolve('/var/wt');
+    expect(worktreePath(app, 'task', wt)).toBe(join(wt, 'app', 'task'));
+    expect(worktreePath(app, 'task')).toBe(join(resolve('/src'), 'app-worktrees', 'task'));
     expect(worktreeSlug('  Ünïcode & spaces..x  ')).toBe('unicode-spaces.x');
   });
 
@@ -286,13 +286,15 @@ describe('git process trees', () => {
   for (const mode of ['cancel', 'timeout'] as const) {
     test(`git ${mode} stops hooks and their descendants`, async () => {
       const dir = repo(), pidfile = join(tempDir(), 'pids.json');
-      const hook = join(dir, '.git/hooks/pre-commit');
-      writeFileSync(hook, `#!${process.execPath}\nimport { spawn } from 'node:child_process';
+      const hookScript = join(tempDir(), 'pre-commit.ts');
+      writeFileSync(hookScript, `import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
 child.once('spawn', () => writeFileSync(${JSON.stringify(pidfile)}, JSON.stringify({ root: process.ppid, hook: process.pid, child: child.pid })));
 setInterval(() => {}, 1000);
-`, { mode: 0o755 });
+`);
+      const hook = join(dir, '.git/hooks/pre-commit');
+      writeFileSync(hook, `#!/bin/sh\nexec "${process.execPath.replaceAll('\\', '/')}" "${hookScript.replaceAll('\\', '/')}"\n`, { mode: 0o755 });
       const controller = new AbortController();
       const pending = runGit(dir, ['commit', '--allow-empty', '-m', 'blocked by hook'], {
         signal: controller.signal, timeoutMs: mode === 'timeout' ? 500 : 10_000,
@@ -361,8 +363,7 @@ describe('attribution edge cases', () => {
   });
 });
 
-test('file diffs treat brackets, wildcards and pathspec magic as literal filenames (R5.3)', async () => {
-  const names = ['route[1].ts', 'route1.ts', 'star*.ts', 'star-other.ts', 'query?.ts', 'query1.ts', ':(glob)*.ts'];
+async function assertLiteralDiffs(names: string[], untracked: string) {
   const dir = repo(Object.fromEntries(names.map(name => [name, 'before\n'])));
   for (const [index, name] of names.entries()) writeFileSync(join(dir, name), `change-${index}\n`);
   for (const [index, name] of names.entries()) {
@@ -374,6 +375,18 @@ test('file diffs treat brackets, wildcards and pathspec magic as literal filenam
   const all = await diff(dir);
   expect(all).toHaveLength(names.length);
   for (const file of all) expect(file.patch.match(/^diff --git /gm)).toHaveLength(1);
-  writeFileSync(join(dir, 'new[1]*?.ts'), 'untracked\n');
-  expect((await diff(dir, { paths: ['new[1]*?.ts'] }))[0]!.patch).toContain('+untracked');
+  writeFileSync(join(dir, untracked), 'untracked\n');
+  expect((await diff(dir, { paths: [untracked] }))[0]!.patch).toContain('+untracked');
+}
+
+test('file diffs treat bracket globs as literal filenames (R5.3)', async () => {
+  await assertLiteralDiffs(['route[1].ts', 'route1.ts', 'route[a-z].ts'], 'new[1].ts');
+});
+
+testOn('posix', 'file diffs treat POSIX wildcards and pathspec magic as literal filenames (R5.3)', async () => {
+  await assertLiteralDiffs(['route[1].ts', 'route1.ts', 'star*.ts', 'star-other.ts', 'query?.ts', 'query1.ts', ':(glob)*.ts'], 'new[1]*?.ts');
+});
+
+testOn('windows', 'file diffs treat Windows-legal glob and special characters as literal filenames (R5.3)', async () => {
+  await assertLiteralDiffs(['route[1].ts', 'route1.ts', 'brace{a,b}.ts', 'bang!x.ts', 'hash#1.ts'], 'new[1]{a}.ts');
 });

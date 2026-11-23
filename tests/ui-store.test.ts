@@ -4,6 +4,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const dir = mkdtempSync(join(tmpdir(), 'code-ui-store-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -71,12 +72,12 @@ async function setup(surface: 'store' | 'changes' | 'job' = 'store') {
       build.onLoad({ filter: /.*/, namespace: 'hooks' }, () => ({ contents: adapter, loader: 'js' }));
       build.onResolve({ filter: /^\.\/CodeBar$/ }, () => ({ path: 'bar', namespace: 'bar' }));
       build.onLoad({ filter: /.*/, namespace: 'bar' }, () => ({ contents: 'export const useRefreshKey = () => 0;', loader: 'js' }));
-      build.onLoad({ filter: /\/ui\/(store\.ts|Changes\.tsx|JobCard\.tsx)$/ }, async args => ({ contents: `${await Bun.file(args.path).text()}\nexport { mount, setRoute, Inner } from 'react';${args.path.endsWith('Changes.tsx') ? '\nexport { Patch, ChangesBody };' : ''}`, loader: args.path.endsWith('tsx') ? 'tsx' : 'ts' }));
+      build.onLoad({ filter: /[\\/]ui[\\/](store\.ts|Changes\.tsx|JobCard\.tsx)$/ }, async args => ({ contents: `${await Bun.file(args.path).text()}\nexport { mount, setRoute, Inner } from 'react';${args.path.endsWith('Changes.tsx') ? '\nexport { Patch, ChangesBody };' : ''}`, loader: args.path.endsWith('tsx') ? 'tsx' : 'ts' }));
     } }],
   });
   if (!built.success) throw new AggregateError(built.logs);
   await Bun.write(output, built.outputs[0]!);
-  const store = await import(output);
+  const store = await import(pathToFileURL(output).href);
   const calls: string[] = [];
   let revision = 0;
   store.setRoute(async (_init: RequestInit, path: string) => {

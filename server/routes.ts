@@ -1,7 +1,7 @@
 // Owner routes: the view toggle, Code settings, harness status and usage, and the git widgets.
 // Git routes take a chat id, never a path: the folder is the chat's own, looked up on the server.
 import { createHash } from 'node:crypto';
-import type { Json } from '@geode/shard-sdk/server';
+import { samePath, type Json } from '@geode/shard-sdk/server';
 import { attributeCurrent, snapshot } from './git/attribution';
 import { branches, commit, createBranch, diff, push, repositoryRoot, status, switchBranch, MAX_COMMIT_MESSAGE } from './git/service';
 import { worktrees } from './git/worktrees';
@@ -127,7 +127,10 @@ export function delegationSummary(record: DelegationRecord) {
 }
 
 async function busyRoot(deps: RouteDeps, root: string): Promise<string | undefined> {
-  for (const running of deps.delegations.running()) if (await repositoryRoot(running.folder).catch(() => null) === root) return running.title;
+  for (const running of deps.delegations.running()) {
+    const runningRoot = await repositoryRoot(running.folder).catch(() => null);
+    if (runningRoot && samePath(runningRoot, root)) return running.title;
+  }
 }
 
 async function chatParam(deps: RouteDeps, value: unknown, signal?: AbortSignal): Promise<string> {

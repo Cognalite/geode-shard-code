@@ -1,7 +1,7 @@
 // Code chat tools (`scope: 'marked'`): git status, worktrees and harness delegation.
 // Handlers act only on the invoking chat's folder, its repository's worktrees and its own delegations.
 import { realpath } from 'node:fs/promises';
-import type { Json, ShardTool, ToolInput, ToolResult } from '@geode/shard-sdk/server';
+import { samePath, type Json, type ShardTool, type ToolInput, type ToolResult } from '@geode/shard-sdk/server';
 import { describeDelegation, MAX_TASK_CHARS, MAX_TITLE_CHARS, type DelegationService } from './delegation-service';
 import { CodeError, describeError } from './errors';
 import { repositoryRoot, status } from './git/service';
@@ -33,7 +33,7 @@ async function targetFolder(input: ToolInput, worktree?: string, signal?: AbortS
   const root = await repositoryRoot(input.chat.folder, { signal });
   if (!root) throw new CodeError('not_a_repository', 'This chat folder is not a git repository, so it has no worktrees.');
   const target = await realpath(worktree).catch(() => worktree);
-  if (!(await worktrees(root, { signal })).some(tree => tree.path === target)) throw new CodeError('unknown_worktree', `${worktree} is not a worktree of ${root}.`);
+  if (!(await worktrees(root, { signal })).some(tree => samePath(tree.path, target))) throw new CodeError('unknown_worktree', `${worktree} is not a worktree of ${root}.`);
   return target;
 }
 

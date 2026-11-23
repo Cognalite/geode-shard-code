@@ -3,10 +3,11 @@
 // Env: FAKE_SCENARIO, FAKE_AUTH (plan|apikey|signedout|broken), FAKE_VERSION (broken),
 //      FAKE_LOG (append argv/stdin/env), FAKE_PIDFILE (hang grandchild pid), FAKE_WRITE (path=content).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 
 const [harness, ...argv] = process.argv.slice(2);
+if (process.env.FAKE_ENV_FILE && existsSync(process.env.FAKE_ENV_FILE)) Object.assign(process.env, JSON.parse(readFileSync(process.env.FAKE_ENV_FILE, 'utf8')));
 const env = process.env;
 const scenario = env.FAKE_SCENARIO ?? 'success';
 const auth = env.FAKE_AUTH ?? 'plan';
@@ -28,9 +29,13 @@ function log(stdin: string) {
   appendFileSync(env.FAKE_LOG, `${JSON.stringify({ harness, argv, stdin, env: watched, cwd: process.cwd(), pid: process.pid })}\n`);
 }
 
+const jsonEscape = (value: string) => JSON.stringify(value).slice(1, -1);
+
 function lines(file: string, session: string): string[] {
+  const cwdSlash = jsonEscape(`${process.cwd()}${sep}`);
+  const cwd = jsonEscape(process.cwd());
   return readFileSync(join(fixtures, file), 'utf8').split('\n').filter(Boolean)
-    .map(text => text.replaceAll('{{cwd}}', process.cwd()).replaceAll('{{session}}', session));
+    .map(text => text.replaceAll('{{cwd}}/', cwdSlash).replaceAll('{{cwd}}', cwd).replaceAll('{{session}}', session));
 }
 
 function sideEffect() {
@@ -45,7 +50,7 @@ function sideEffect() {
 async function hang(prefix: string[]) {
   for (const text of prefix) out(text);
   // A grandchild in the same process group, as a harness shell tool would leave.
-  const grandchild = spawn('sleep', ['300'], { stdio: 'ignore' });
+  const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   if (env.FAKE_PIDFILE) writeFileSync(env.FAKE_PIDFILE, String(grandchild.pid));
   await forever();
 }
