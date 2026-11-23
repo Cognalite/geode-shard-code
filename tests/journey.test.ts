@@ -644,7 +644,6 @@ for (const signal of ['SIGTERM', 'SIGINT', 'disconnect']) process.on(signal, () 
 });
 `);
   const { openSession } = await import(pathToFileURL(join(CHECKOUT, 'tests/harness/server.ts')).href);
-  const { documentPython } = await import(pathToFileURL(join(CHECKOUT, 'src/platform/documents.ts')).href);
   const { ProcessClient } = await import(pathToFileURL(join(CHECKOUT, 'src/process-client.ts')).href);
   const { killProcessesUnder } = await import(pathToFileURL(join(CHECKOUT, 'tests/harness/kill.ts')).href);
   let child: ReturnType<typeof Bun.spawn> | undefined;
@@ -665,7 +664,6 @@ for (const signal of ['SIGTERM', 'SIGINT', 'disconnect']) process.on(signal, () 
       child = Bun.spawn([process.execPath, script, initial ? 'initial' : 'restart'], {
         cwd: CHECKOUT, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit',
         env: { ...process.env, GEODE_HOME: home, GEODE_PORT: '0', GEODE_SAFE_MODE: '0', GEODE_UI_DIR: join(CHECKOUT, 'dist/ui'),
-          GEODE_DOCUMENT_PYTHON3: process.env.GEODE_DOCUMENT_PYTHON3 ?? documentPython(),
           XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'data'), XDG_STATE_HOME: join(root, 'state'), XDG_CACHE_HOME: join(root, 'cache'),
           TMPDIR: join(root, 'tmp'), TEMP: join(root, 'tmp'), TMP: join(root, 'tmp') },
         ipc(message: { id: number; value?: unknown; error?: string }) {
