@@ -101,7 +101,7 @@ test('Stop during Codex usage settles the ledger and releases the folder before 
   const available = { codex: { ...detections.claude, harness: 'codex' as const, name: 'Codex' } };
   const service = new DelegationService(memoryKV(), {
     adapters: { ...adapters(async () => result()), codex: codexAdapter },
-    env: fake.with({ FAKE_SCENARIO: 'usage-hang', FAKE_PIDFILE: pidfile }),
+    env: fake.with({ FAKE_SCENARIO: 'run-usage-hang', FAKE_PIDFILE: pidfile }),
   });
   const request = { chatId: 'usage-stop', chatFolder: dir, task: 'x', title: 'Usage stop', harness: 'codex' as const };
   const started = await service.start(request, defaultSettings(), available);

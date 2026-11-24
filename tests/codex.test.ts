@@ -143,12 +143,13 @@ test('Stop during post-run usage cancels the adapter and its process tree (R5.1)
   const fake = fakeHarnesses({ only: ['codex'] });
   const pidfile = join(tempDir(), 'usage-child.pid');
   const controller = new AbortController();
-  const running = runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'usage-hang', FAKE_PIDFILE: pidfile }), signal: controller.signal });
+  // Hold `codex exec` open while the concurrent `app-server` hangs so Stop cannot lose to normal completion on Windows.
+  const running = runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'run-usage-hang', FAKE_PIDFILE: pidfile }), signal: controller.signal });
   try {
     const child = Number(await waitFor(() => existsSync(pidfile) && readFileSync(pidfile, 'utf8')));
     const root = fake.calls().find(call => call.appServer)!.pid!;
     controller.abort();
     expect(await Promise.race([running, Bun.sleep(2000).then(() => 'deadline')])).toMatchObject({ status: 'cancelled', error: { code: 'cancelled' } });
-    await waitFor(() => !alive(child) && !groupAlive(root), 1000);
+    await waitFor(() => !alive(child) && !alive(root) && !groupAlive(root), 1000);
   } finally { controller.abort(); await running; }
 }, 25_000);
