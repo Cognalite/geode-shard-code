@@ -79,13 +79,14 @@ function ChangesBody({ chatId, summary }: { chatId: string; summary: GitSummary 
   </>;
 }
 
-/** Shown from the Changes indicator while the chat that opened it is on screen in code view. */
+/** Shown from the Changes indicator while the code chat that opened it is on screen. */
 export default function ChangesWidget() {
   const panel = usePanel();
   const state = useCodeState();
   const { chat } = useCurrentChat();
   const refresh = useRefreshKey();
-  const chatId = panel.open === 'changes' && state.view === 'code' && chat?.id === panel.chatId ? chat?.id : undefined;
+  const codeChat = !!(chat && state.shardId && chat.marks?.includes(state.shardId));
+  const chatId = panel.open === 'changes' && codeChat && chat?.id === panel.chatId ? chat?.id : undefined;
   const summary = useShared<GitSummary>(chatId ? `/git?chat=${encodeURIComponent(chatId)}` : null, 5_000, refresh);
   if (!chatId) return null;
   const repo = summary.value?.repo ? summary.value : undefined;

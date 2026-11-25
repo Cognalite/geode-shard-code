@@ -407,15 +407,20 @@ describe('the Code Mode interface in WebKit', () => {
     const page = await geode.render({ viewport: { width: 1440, height: 900 } });
     await page.getByTestId('new-chat').click();
     const bar = page.getByRole('toolbar', { name: 'Code Mode' });
-    const view = bar.getByRole('group', { name: 'View' });
-    await view.getByRole('button', { name: 'Chat', exact: true }).waitFor();
-    expect(await view.getByRole('button', { name: 'Chat', exact: true }).getAttribute('aria-pressed')).toBe('true');
+    const mode = bar.getByRole('group', { name: 'Chat mode' });
+    await mode.getByRole('button', { name: 'Chat', exact: true }).waitFor();
+    expect(await mode.getByRole('button', { name: 'Chat', exact: true }).getAttribute('aria-pressed')).toBe('true');
+    // The new-chat mode switcher sits centered directly below the centered composer.
+    const composerBox = (await page.getByTestId('composer').boundingBox())!;
+    const modeBox = (await mode.boundingBox())!;
+    expect(modeBox.y).toBeGreaterThanOrEqual(composerBox.y + composerBox.height - 1);
+    expect(Math.abs(modeBox.x + modeBox.width / 2 - (composerBox.x + composerBox.width / 2))).toBeLessThan(12);
     await shot(page, 'new-chat-chat-view-dark');
 
     // The toggle sets the mode of new chats from the native composer and persists across reloads.
-    await view.getByRole('button', { name: 'Code', exact: true }).click();
+    await mode.getByRole('button', { name: 'Code', exact: true }).click();
     await until(() => route('/state'), value => value.body.view === 'code', 'the saved code view');
-    await bar.getByText('New chats start in Code mode').waitFor();
+    expect(await mode.getByRole('button', { name: 'Code', exact: true }).getAttribute('aria-pressed')).toBe('true');
     await shot(page, 'new-chat-code-view-dark');
     const before = new Set((await chats()).map(chat => chat.id));
     await geode.model.script('Ready to code.');
@@ -423,10 +428,16 @@ describe('the Code Mode interface in WebKit', () => {
     await composer.fill('Start a code chat from the composer');
     await composer.press('Enter');
     const created = await until(chats, list => list.some(chat => !before.has(chat.id)), 'the composer chat');
-    expect(created.find(chat => !before.has(chat.id))!.marks).toEqual(['code']);
+    const startedChat = created.find(chat => !before.has(chat.id))!;
+    expect(startedChat.marks).toEqual(['code']);
+    await geode.chats.wait(startedChat.id);
+    // Existing code chat shows its Code indicator above the composer, without the new-chat toggle.
+    await mode.waitFor({ state: 'detached' });
+    await bar.getByText('Code', { exact: true }).waitFor();
     await page.reload();
+    await page.getByTestId('new-chat').click();
     await bar.waitFor();
-    await until(async () => view.getByRole('button', { name: 'Code', exact: true }).getAttribute('aria-pressed'), value => value === 'true', 'code view after reload');
+    await until(async () => mode.getByRole('button', { name: 'Code', exact: true }).getAttribute('aria-pressed'), value => value === 'true', 'code mode after reload');
 
     // A code chat with a delegation's changes and an owner edit.
     wrappers({ FAKE_WRITE: 'src/parser.ts=export function parse(text: string) { return text.trim() }\\n;docs/notes.md=# Parser notes\\n\\nTrim input before parsing.\\n' });
@@ -443,7 +454,11 @@ describe('the Code Mode interface in WebKit', () => {
     git(project, 'commit', '-q', '--allow-empty', '-m', 'Local work');
 
     await page.locator(`[data-chat-id="${chatId}"]`).first().click();
-    await bar.getByText('Code chat', { exact: true }).waitFor();
+    await bar.getByText('Code', { exact: true }).waitFor();
+    expect(await page.getByRole('group', { name: 'Chat mode' }).count()).toBe(0);
+    const codeBarBox = (await bar.boundingBox())!;
+    const existingComposerBox = (await page.getByTestId('composer').boundingBox())!;
+    expect(codeBarBox.y + codeBarBox.height).toBeLessThanOrEqual(existingComposerBox.y + 1);
     const branch = bar.getByRole('button', { name: /^Branch main, 1 ahead/ });
     const changes = bar.getByRole('button', { name: /^3 changed files/ });
     await branch.waitFor(); await changes.waitFor();
@@ -497,23 +512,28 @@ describe('the Code Mode interface in WebKit', () => {
     await shot(page, 'usage-popover-dark');
     await page.keyboard.press('Escape');
 
-    // A code chat in chat view keeps its badge and loses only the indicators.
-    await view.getByRole('button', { name: 'Chat', exact: true }).click();
-    await bar.getByText('Code chat', { exact: true }).waitFor();
-    expect(await bar.getByRole('button', { name: /^Branch/ }).count()).toBe(0);
-    await shot(page, 'code-chat-in-chat-view-dark');
-    // A plain chat in code view keeps chat behaviour and says so.
-    const plain = (await chats()).find(chat => chat.title === 'Plain chat')!;
-    await view.getByRole('button', { name: 'Code', exact: true }).click();
-    await page.locator(`[data-chat-id="${plain.id}"]`).first().click();
-    await bar.getByText('Plain chat', { exact: true }).waitFor();
+    // Switching the new-chat toggle back to Chat leaves existing code chats with their Code badge and indicators.
+    await page.getByTestId('new-chat').click();
+    await mode.getByRole('button', { name: 'Chat', exact: true }).click();
+    await until(() => route('/state'), value => value.body.view === 'chat', 'the saved chat mode');
+    await page.locator(`[data-chat-id="${chatId}"]`).first().click();
+    await bar.getByText('Code', { exact: true }).waitFor();
     await bar.getByRole('button', { name: /^Branch feature\/parser/ }).waitFor();
-    await shot(page, 'plain-chat-in-code-view-dark');
+
+    // A plain chat renders no Code Mode bar or indicators.
+    const plain = (await chats()).find(chat => chat.title === 'Plain chat')!;
+    await page.locator(`[data-chat-id="${plain.id}"]`).first().click();
+    await page.getByText('Ready.', { exact: true }).waitFor();
+    expect(await bar.count()).toBe(0);
+    await shot(page, 'plain-chat-clean-dark');
 
     // Light theme and a narrow window.
     await theme(page, 'light');
+    await page.getByTestId('new-chat').click();
+    await mode.getByRole('button', { name: 'Code', exact: true }).click();
+    await shot(page, 'new-chat-code-view-light');
     await page.locator(`[data-chat-id="${chatId}"]`).first().click();
-    await bar.getByText('Code chat', { exact: true }).waitFor();
+    await bar.getByText('Code', { exact: true }).waitFor();
     writeFileSync(join(project, 'docs/notes.md'), '# Parser notes\n\nTrim input, then split lines.\n');
     await bar.getByRole('button', { name: /^1 changed file/ }).click();
     await widget.getByRole('button', { name: /docs\/notes\.md/ }).click();
@@ -524,16 +544,10 @@ describe('the Code Mode interface in WebKit', () => {
     await page.getByRole('dialog', { name: 'Branch and worktrees' }).getByText('Worktrees').waitFor();
     await shot(page, 'branch-popover-light');
     await page.keyboard.press('Escape');
-    await view.getByRole('button', { name: 'Chat', exact: true }).click();
-    await shot(page, 'code-chat-in-chat-view-light');
-    await view.getByRole('button', { name: 'Code', exact: true }).click();
-    await page.locator(`[data-chat-id="${plain.id}"]`).first().click();
-    await bar.getByText('Plain chat', { exact: true }).waitFor();
-    await shot(page, 'plain-chat-in-code-view-light');
     await page.setViewportSize({ width: 390, height: 844 });
     await bar.waitFor();
     expect(await bar.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    await shot(page, 'plain-chat-in-code-view-light-390');
+    await shot(page, 'code-chat-indicators-light-390');
     await page.setViewportSize({ width: 1440, height: 900 });
     await theme(page, 'dark');
   }, 240_000);

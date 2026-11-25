@@ -14,13 +14,15 @@ codes directly. Removing the Shard leaves Geode the plain chat agent.
 
 ## Code chats and the toggle
 
-A **Chat | Code** toggle sits above the composer. It sets the app's view and the mode of
-**new** chats: while Code is on, a chat started from the composer (or a new workspace chat)
-carries this Shard's mark (`chatMark: { label: 'Code' }`). The mark is fixed for the chat's
-lifetime, so an existing chat always keeps its own mode: a code chat shows a small **Code chat**
-badge in either view, and a chat started in chat mode opened in code view shows **Plain chat**
-and keeps chat behaviour. The toggle is saved in this Shard's state (`GET /state`,
+On a new chat, a centered **Chat | Code** pill switcher sits directly below the composer to choose
+whether the chat starts as an ordinary chat or a code chat. While **Code** is selected, a chat
+started from the composer (or a new workspace chat) carries this Shard's mark
+(`chatMark: { label: 'Code' }`). The selection is saved in this Shard's state (`GET /state`,
 `PUT /view`) and follows across reloads and windows.
+
+The mark is fixed for the chat's lifetime, so the toggle is hidden once a chat exists. An existing
+code chat shows a compact **Code** indicator pill and its git/delegation/usage strip above the
+composer; an ordinary chat shows nothing from Code Mode and keeps its default UI.
 
 Only marked chats get Code Mode's model-facing parts; an unmarked chat sees nothing from it:
 
@@ -41,7 +43,7 @@ Only marked chats get Code Mode's model-facing parts; an unmarked chat sees noth
   `delegation_stop` are effectful and follow the chat's permission mode; the `delegate` card
   says that once started the harness acts under its own permission rules.
 
-In code view the bar adds small indicators, each opening its widget:
+On code chats, the bar above the composer adds small indicators, each opening its widget:
 
 - **Branch** (with ahead/behind) — a popover with the upstream, Push, Switch branch, New
   branch and the repository's worktrees.
@@ -54,11 +56,11 @@ In code view the bar adds small indicators, each opening its widget:
 - **Plan usage** — the busiest plan window any harness reports; the popover lists each
   harness's windows.
 
-Widgets appear in code view whenever the open chat's folder is a git repository. Every owner
+Widgets appear on code chats whenever the open chat's folder is a git repository. Every owner
 action goes through a Shard route that takes a **chat id**, never a path: the server looks up
 that chat's folder (`chats.get`) and refuses unknown, hidden and check chats. Switching branch,
 creating a branch and committing wait while a delegation runs in that work tree. Indicators
-need an open chat; on a new-chat draft the bar shows only the toggle.
+need an open code chat; on a new-chat draft only the centered Chat / Code switcher appears below the composer.
 
 ## Delegations
 

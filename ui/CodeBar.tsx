@@ -1,9 +1,9 @@
-// The composer wrap (D4): the chat/code toggle, this chat's mode badge and, in code view, the
-// branch, changes, delegations and usage indicators, each opening its widget.
+// The composer wrap: a centered Chat / Code pill toggle below the composer on new chats, and a
+// compact Code indicator with git, delegation and usage chips above the composer on code chats.
 import { forwardRef, useMemo, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import { Badge, Popover, Spinner, useConnection, useCurrentChat, useServer } from '@geode/ui';
+import { Popover, Spinner, useConnection, useCurrentChat, useServer } from '@geode/ui';
 import { BranchPanel, DelegationsPanel, UsagePanel, usageHeadline } from './panels';
-import { BranchIcon, ChatIcon, CodeIcon, DiffIcon, GaugeIcon, HarnessIcon } from './icons';
+import { BranchIcon, CodeIcon, DiffIcon, GaugeIcon, HarnessIcon } from './icons';
 import { chooseView, openPanel, useCodeState, usePanel, useRouteCall, useShared, useThrottled, type View } from './store';
 import type { DelegationSummary, GitSummary, HarnessView } from './types';
 
@@ -13,12 +13,12 @@ const Chip = forwardRef<HTMLButtonElement, ChipProps>(function Chip({ icon, acti
   return <button ref={ref} type="button" className={`code-mode-chip${className ? ` ${className}` : ''}`} data-state={active ? 'active' : undefined} {...rest}>{icon}<span className="code-mode-chip-text">{children}</span></button>;
 });
 
-function ViewToggle({ view, disabled, draft }: { view: View; disabled: boolean; draft: boolean }) {
+function ModeToggle({ view, disabled }: { view: View; disabled: boolean }) {
   const call = useRouteCall();
-  const option = (value: View, label: string, icon: ReactNode, hint: string) => <button type="button" aria-pressed={view === value} data-state={view === value ? 'on' : undefined} disabled={disabled} title={hint} onClick={() => void chooseView(call, value)}>{icon}<span>{label}</span></button>;
-  return <div className="code-mode-toggle" role="group" aria-label="View">
-    {option('chat', 'Chat', <ChatIcon />, draft ? 'Chat view: new chats are ordinary chats' : 'Chat view')}
-    {option('code', 'Code', <CodeIcon />, draft ? 'Code view: new chats are code chats' : 'Code view: git and delegation indicators')}
+  const option = (value: View, label: string, hint: string) => <button type="button" className="code-mode-option" data-option={value} aria-pressed={view === value} data-state={view === value ? 'on' : undefined} disabled={disabled} title={hint} onClick={() => void chooseView(call, value)}>{label}</button>;
+  return <div className="code-mode-toggle" role="group" aria-label="Chat mode">
+    {option('chat', 'Chat', 'Start an ordinary chat')}
+    {option('code', 'Code', 'Start a Code Mode chat')}
   </div>;
 }
 
@@ -60,12 +60,20 @@ function Indicators({ chatId }: { chatId?: string }) {
 export default function CodeBar() {
   const state = useCodeState();
   const { chat } = useCurrentChat();
-  const codeChat = !!(chat && state.shardId && chat.marks?.includes(state.shardId));
-  return <div className="code-mode-bar" data-view={state.view} role="toolbar" aria-label="Code Mode">
-    <ViewToggle view={state.view} disabled={!state.loaded} draft={!chat} />
-    {chat && (codeChat || state.view === 'code') && <Badge tone={codeChat ? 'accent' : 'neutral'} className="code-mode-badge" title={codeChat ? `This chat started in ${state.label} mode and keeps it` : 'This chat started in chat mode and keeps chat behaviour'}>{codeChat ? `${state.label} chat` : 'Plain chat'}</Badge>}
-    {state.view === 'code' && <Indicators chatId={chat?.id} />}
-    {!chat && state.view === 'code' && <span className="code-mode-hint">New chats start in {state.label} mode</span>}
+  if (!chat) {
+    return <div className="code-mode-switcher" data-view={state.view} role="toolbar" aria-label="Code Mode">
+      <ModeToggle view={state.view} disabled={!state.loaded} />
+      {state.error && <span role="alert" className="code-mode-error">{state.error}</span>}
+    </div>;
+  }
+  const codeChat = !!(state.shardId && chat.marks?.includes(state.shardId));
+  if (!codeChat) return null;
+  return <div className="code-mode-bar" data-mode="code" role="toolbar" aria-label="Code Mode">
+    <span className="code-mode-pill" title={`This chat started in ${state.label} mode`}>
+      <CodeIcon />
+      <span>{state.label}</span>
+    </span>
+    <Indicators chatId={chat.id} />
     {state.error && <span role="alert" className="code-mode-error">{state.error}</span>}
   </div>;
 }
