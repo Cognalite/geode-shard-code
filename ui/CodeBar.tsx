@@ -69,7 +69,7 @@ export default function CodeBar() {
   const codeChat = !!(state.shardId && chat.marks?.includes(state.shardId));
   if (!codeChat) return null;
   return <div className="code-mode-bar" data-mode="code" role="toolbar" aria-label="Code Mode">
-    <button type="button" className="code-mode-pill" title="Code Mode settings"aria-label={`${state.label}: open Code Mode settings`} onClick={() => openShardDetail(state.shardId ?? 'code', 'settings')}>
+    <button type="button" className="code-mode-pill" title="Code Mode settings" aria-label={`${state.label}: open Code Mode settings`} onClick={() => openShardDetail(state.shardId ?? 'code', 'settings')}>
       <CodeIcon />
       <span>{state.label}</span>
     </button>
