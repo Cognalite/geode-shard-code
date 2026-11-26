@@ -16,7 +16,7 @@ const result = (): RunResult => ({ harness: 'claude', status: 'completed', text:
 const detections = { claude: { harness: 'claude' as const, name: 'Claude Code', usable: true, installed: true, auth: { mode: 'plan' as const } } };
 function adapters(run: HarnessAdapter['run']): Record<HarnessId, HarnessAdapter> {
   const adapter: HarnessAdapter = { id: 'claude', name: 'fake', detect: async () => detections.claude, run };
-  return { claude: adapter, codex: adapter, pi: adapter };
+  return { claude: adapter, codex: adapter, agy: adapter, pi: adapter };
 }
 
 test('automatic cleanup keeps another delegation’s clean merged worktree (A3)', async () => {

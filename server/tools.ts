@@ -94,12 +94,14 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
       },
     },
     delegate: {
-      description: 'Hand a substantial coding task to a coding harness (Claude Code, Codex or pi) on the owner\'s plan. It runs as a background job in this chat\'s folder (or a worktree) under its own permission rules; Geode does not review its individual edits or commands. Its result arrives as a note when it finishes. A follow-up to the same harness in this chat continues its session. One delegation runs per folder: use a worktree for parallel work.',
+      description: 'Hand a substantial coding task to a coding harness (Claude Code, Codex, Antigravity or pi). It runs as a background job in this chat\'s folder (or a worktree) under its own permission rules; Geode does not review its individual edits or commands. Its result arrives as a note when it finishes. A follow-up to the same harness in this chat continues its session. One delegation runs per folder: use a worktree for parallel work.',
       parameters: { type: 'object', additionalProperties: false, required: ['title'], properties: {
         task: { type: 'string', maxLength: MAX_TASK_CHARS, description: 'Omit to forward the owner\'s latest message verbatim (preferred). Write a task only when that message is not the brief: a follow-up after a result, work you split up, or a message that refers to earlier turns.' },
         context: { type: 'string', maxLength: MAX_TASK_CHARS, description: 'Optional facts the harness cannot see from the folder (an earlier decision in this chat, a file the owner pointed at), appended to the forwarded message.' },
         title: { type: 'string', maxLength: MAX_TITLE_CHARS, description: 'A short label for the owner, such as "Add CSV export".' },
-        harness: { type: 'string', enum: [...HARNESS_IDS], description: 'Only when the owner named one; otherwise the default harness from Code settings.' },
+        harness: { type: 'string', enum: [...HARNESS_IDS], description: 'Only when the owner or their orchestrator instructions name one; otherwise the default harness from Code settings.' },
+        model: { type: 'string', maxLength: 200, description: 'A model id for this delegation, only when the owner or their orchestrator instructions name one; otherwise the harness\'s model from Code settings.' },
+        effort: { type: 'string', maxLength: 20, description: 'A reasoning effort the chosen harness accepts (such as low, medium or high), only when the owner or their orchestrator instructions name one.' },
         worktree: { type: 'string', description: 'A name to create a new worktree and branch for this delegation, the absolute path of an existing worktree, or "none" for the chat folder. Omit to use Code settings (the chat folder unless worktrees are on by default).' },
         newSession: { type: 'boolean', description: 'Start a fresh harness session instead of continuing this chat\'s previous one.' },
       } },
@@ -125,10 +127,12 @@ export function codeTools(deps: () => ToolDeps): Record<string, ShardTool> {
           if (task.length > MAX_TASK_CHARS) throw new CodeError('invalid_arguments', `The brief must be at most ${MAX_TASK_CHARS} characters.`);
           const title = typeof input.args.title === 'string' ? input.args.title : '';
           const worktree = optionalText(input.args.worktree, 'worktree', 4096);
+          const model = optionalText(input.args.model, 'model', 200), effort = optionalText(input.args.effort, 'effort', 20);
           // The hand-off starts the Geode job bound to this invocation before the harness runs.
           const started = await delegations.start({
             chatId: input.chat.id, chatFolder: input.chat.folder, task, title,
             ...(harness ? { harness: harness as HarnessId } : {}), ...(worktree ? { worktree } : {}),
+            ...(model ? { model } : {}), ...(effort ? { effort } : {}),
             ...(input.args.newSession === true ? { newSession: true } : {}),
           }, settings, detections, handoff.observer, signal);
           return { text: handoff.started(started) };

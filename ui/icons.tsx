@@ -16,6 +16,16 @@ export function GaugeIcon() {
 export function CodeIcon() {
   return <svg {...base}><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" /></svg>;
 }
+/** A plain glyph per harness for the settings rail (original shapes, not vendor logos). */
+export function HarnessGlyph({ id }: { id: string }) {
+  const paths: Record<string, string> = {
+    claude: 'M8 2v12M2 8h12M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4', // spark
+    codex: 'M6 3.5H5a1.5 1.5 0 0 0-1.5 1.5v1.5L2.5 8l1 1.5V11A1.5 1.5 0 0 0 5 12.5h1M10 3.5h1A1.5 1.5 0 0 1 12.5 5v1.5l1 1.5-1 1.5V11a1.5 1.5 0 0 1-1.5 1.5h-1', // braces
+    agy: 'M8 10.5V2.5M5 5.5l3-3 3 3M2.5 13.5c1.5-1.7 3.4-2.5 5.5-2.5s4 .8 5.5 2.5', // lift off a curve
+    pi: 'M2.5 4.5h11M5.5 4.5v9M10.5 4.5v7.5c0 1 .5 1.5 1.5 1.5', // π
+  };
+  return <svg {...base}><path d={paths[id] ?? paths.claude} /></svg>;
+}
 export function ChatIcon() {
   return <svg {...base}><path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a2 2 0 0 1-1.5-2z" /></svg>;
 }

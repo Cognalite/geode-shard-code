@@ -12,7 +12,7 @@ import { cleanupTemps, fakeHarnesses, git, repo, tempDir } from './helpers';
 afterAll(cleanupTemps);
 
 const ready = (harness: HarnessId): Detection => ({ harness, name: harness, installed: true, usable: true, version: '1.0.0', auth: { mode: 'plan' } });
-const detections = { claude: ready('claude'), codex: ready('codex'), pi: ready('pi') };
+const detections = { claude: ready('claude'), codex: ready('codex'), agy: { ...ready('agy'), auth: { mode: 'signed-in' as const }, models: ['gemini-4-neon-high'] }, pi: ready('pi') };
 
 function setup(vars: Record<string, string> = {}) {
   const fake = fakeHarnesses();
@@ -106,6 +106,17 @@ describe('git routes are bound to the chat folder', () => {
     expect((await call('POST', '/delegations/stop', { id: started.record.id })).body.code).toBe('not_running');
     expect((await call('POST', '/git/commit', { chat: 'mine', message: 'm' })).body.ok).toBe(true);
   }, 30_000);
+});
+
+test('harness status lists all four harnesses with discovered models; settings carry instructions and Antigravity', async () => {
+  const { call } = setup();
+  const status = (await call('GET', '/harnesses')).body;
+  expect(Object.keys(status.detections)).toEqual(['claude', 'codex', 'agy', 'pi']);
+  expect(status.detections.agy).toMatchObject({ usable: true, auth: { mode: 'signed-in' }, models: ['gemini-4-neon-high'] });
+  const settings = { ...defaultSettings(), instructions: 'Prefer Antigravity for UI work.' };
+  settings.harnesses.agy.model = 'gemini-4-neon-high';
+  expect((await call('PUT', '/settings/code', settings)).status).toBe(200);
+  expect((await call('GET', '/settings/code')).body).toMatchObject({ instructions: 'Prefer Antigravity for UI work.', harnesses: { agy: { model: 'gemini-4-neon-high', permission: 'dangerously-skip-permissions' } } });
 });
 
 test('concurrent settings saves compare and persist one revision atomically (A7)', async () => {

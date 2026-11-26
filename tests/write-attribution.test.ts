@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { runClaude } from '../server/harness/claude';
 import { runCodex } from '../server/harness/codex';
 import { runPi } from '../server/harness/pi';
+import { runAgy } from '../server/harness/agy';
 import { attribute, snapshot } from '../server/git/attribution';
 import { cleanupTemps, collect, fakeHarnesses, repo, tempDir } from './helpers';
 
@@ -62,4 +63,16 @@ test('pi excludes failed and unfinished write tool calls (R5.2 audit)', async ()
     { type: 'agent_end', messages: [] },
   ]) }) });
   expect(result.filesTouched).toEqual(['success.txt']);
+});
+
+test('Antigravity attributes only finished write steps, not unfinished ones or reads', async () => {
+  const fake = fakeHarnesses({ only: ['agy'] });
+  const step = (index: number, state: string, name: string, path: string) => ({ event: 'step_update', step_update: { step_index: index, state, step_type: 'tool', tool_name: name, tool_info: { name, parameters: { Path: path } } } });
+  const result = await runAgy({ prompt: 'edits', cwd: repo(), env: fake.with({ FAKE_EVENTS: stream([
+    step(1, 'ACTIVE', 'write_file', 'success.txt'), step(1, 'DONE', 'write_file', 'success.txt'),
+    step(2, 'ACTIVE', 'replace_file_content', 'unfinished.txt'),
+    step(3, 'DONE', 'view_file', 'read.txt'),
+    { event: 'result', result: { status: 'SUCCESS', response: 'Done' } },
+  ]) }) });
+  expect(result).toMatchObject({ status: 'completed', filesTouched: ['success.txt'] });
 });

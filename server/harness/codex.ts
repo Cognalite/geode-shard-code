@@ -1,9 +1,9 @@
-// Codex adapter: `codex exec --json` and `codex exec resume` (verified against codex-cli 0.164.0).
+// Codex adapter: `codex exec --json` and `codex exec resume` (verified against codex-cli 0.164.0; detection against 0.172.0).
 import { scrubEnv } from './env';
 import { capture, isObject, num, resolveBinary, str, streamJsonl } from './run';
 import { RunState, refused, settle } from './state';
 import { startProgram } from '@geode/shard-sdk/server';
-import { EFFORTS, PERMISSION_PROFILES, emptyUsage, type DetectOptions, type Detection, type FileKind, type HarnessAdapter, type RateLimitReport, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
+import { EFFORTS, PERMISSION_PROFILES, authenticated, emptyUsage, type DetectOptions, type Detection, type FileKind, type HarnessAdapter, type RateLimitReport, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
 
 const NAME = 'Codex';
 // TOML literal strings avoid double quotes in argv, which Windows .cmd shims refuse.
@@ -13,8 +13,8 @@ const toml = (value: string | boolean) => typeof value === 'boolean' ? String(va
 export function codexArgs(options: RunOptions): string[] {
   const permission = options.permission || PERMISSION_PROFILES.codex[0];
   const args = options.resume ? ['exec', 'resume', '--json'] : ['exec', '--json'];
-  // Pin the built-in OpenAI provider so a config.toml provider cannot route the run to API billing (D7).
-  args.push('-c', `model_provider=${toml('openai')}`, '--skip-git-repo-check', '--ignore-rules');
+  // --ignore-rules: execpolicy rule files do not change how a delegation runs.
+  args.push('--skip-git-repo-check', '--ignore-rules');
   if (permission === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
   else {
     args.push('-c', `sandbox_mode=${toml(permission)}`, '-c', `approval_policy=${toml('never')}`);
@@ -27,7 +27,7 @@ export function codexArgs(options: RunOptions): string[] {
   return args;
 }
 
-function validate(options: RunOptions): RunError | undefined {
+export function validateCodex(options: RunOptions): RunError | undefined {
   if (options.permission && !(PERMISSION_PROFILES.codex as readonly string[]).includes(options.permission)) return { code: 'invalid_options', message: `Unknown Codex permission profile: ${options.permission}` };
   if (options.effort && !(EFFORTS.codex as readonly string[]).includes(options.effort)) return { code: 'invalid_options', message: `Codex effort must be one of ${EFFORTS.codex.join(', ')}.` };
   if (options.model && !/^[\w.:\-/]+$/.test(options.model)) return { code: 'invalid_options', message: `Invalid Codex model name: ${options.model}` };
@@ -56,10 +56,10 @@ export async function detectCodex(options: DetectOptions = {}): Promise<Detectio
     const status = await capture(path, ['login', 'status'], { env, timeoutMs: 20_000, signal: options.signal });
     // Warnings share stderr with the status line; only the status wording matters.
     const auth = codexAuth(`${status.stdout}\n${status.stderr}`, status.code);
-    const usable = auth.mode === 'plan';
+    const usable = authenticated(auth.mode);
     return {
       ...base, installed: true, path, version: parsed[1], auth, usable,
-      ...(usable ? {} : { problem: auth.mode === 'api-key' ? 'Codex is signed in with an API key; Code Mode delegates only with ChatGPT sign-in. Run `codex login` with your ChatGPT account.' : auth.mode === 'signed-out' ? 'Codex is not signed in. Run `codex login` with your ChatGPT account.' : 'Codex sign-in could not be confirmed as ChatGPT.' }),
+      ...(usable ? {} : { problem: auth.mode === 'signed-out' ? 'Codex is not signed in. Run `codex login`.' : 'Codex sign-in could not be confirmed.' }),
     };
   } catch (error) {
     return { ...base, installed: true, path, auth: { mode: 'unknown' }, usable: false, problem: `Codex could not be checked: ${(error as Error).message}` };
@@ -69,14 +69,13 @@ export async function detectCodex(options: DetectOptions = {}): Promise<Detectio
 const fileKind = (kind: unknown): FileKind | undefined => kind === 'add' ? 'add' : kind === 'delete' ? 'delete' : kind === 'update' || kind === 'modify' ? 'modify' : undefined;
 
 export async function runCodex(options: RunOptions): Promise<RunResult> {
-  const invalid = validate(options);
+  const invalid = validateCodex(options);
   if (invalid) return refused('codex', options, invalid);
   const detection = await detectCodex({ binaryPath: options.binaryPath, env: options.env, signal: options.signal });
   if (options.signal?.aborted) return refused('codex', options, { code: 'cancelled', message: 'The delegation was stopped before it started.' });
-  if (!detection.usable || !detection.path) return refused('codex', options, { code: detection.auth.mode === 'api-key' ? 'billing_api_key' : 'harness_unavailable', message: detection.problem ?? 'Codex is unavailable.' });
+  if (!detection.usable || !detection.path) return refused('codex', options, { code: 'harness_unavailable', message: detection.problem ?? 'Codex is unavailable.' });
   const state = new RunState('codex', options);
   if (options.resume) state.session(options.resume);
-  state.billing = 'ChatGPT sign-in (codex login status)';
   const usage = emptyUsage();
   let turns = 0, lastError: string | undefined;
   let decided: { status: RunStatus; error?: RunError } | undefined;
@@ -221,6 +220,7 @@ export function codexRateLimits(result: unknown): RateLimitReport[] {
 export const codexAdapter: HarnessAdapter = {
   id: 'codex', name: NAME,
   detect: detectCodex,
+  validate: validateCodex,
   run: runCodex,
   planUsage: options => codexPlanUsage(options).catch(() => []),
 };

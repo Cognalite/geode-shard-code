@@ -1,10 +1,11 @@
 // The installed adapters in delivery order, isolated so one broken CLI disables only itself.
+import { agyAdapter } from './agy';
 import { claudeAdapter } from './claude';
 import { codexAdapter } from './codex';
 import { piAdapter } from './pi';
 import { HARNESS_IDS, HARNESS_NAMES, type DetectOptions, type Detection, type HarnessAdapter, type HarnessId, type RunOptions, type RunResult } from './types';
 
-export const ADAPTERS: Record<HarnessId, HarnessAdapter> = { claude: claudeAdapter, codex: codexAdapter, pi: piAdapter };
+export const ADAPTERS: Record<HarnessId, HarnessAdapter> = { claude: claudeAdapter, codex: codexAdapter, agy: agyAdapter, pi: piAdapter };
 
 /** Detect every harness concurrently; a detector that throws reports only its own harness as unusable. */
 export async function detectAll(options: Partial<Record<HarnessId, DetectOptions>> = {}, adapters = ADAPTERS): Promise<Record<HarnessId, Detection>> {

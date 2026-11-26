@@ -1,4 +1,4 @@
-// Claude Code adapter: `claude -p --output-format stream-json --verbose` (verified against 2.1.310).
+// Claude Code adapter: `claude -p --output-format stream-json --verbose` (verified against 2.1.310; detection against 2.1.331).
 import { randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,19 +6,18 @@ import { temporaryFolder } from '@geode/shard-sdk/server';
 import { scrubEnv } from './env';
 import { capture, isObject, num, resolveBinary, str, streamJsonl } from './run';
 import { RunState, refused, settle } from './state';
-import { EFFORTS, PERMISSION_PROFILES, type DetectOptions, type Detection, type FileKind, type HarnessAdapter, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
+import { EFFORTS, PERMISSION_PROFILES, authenticated, type DetectOptions, type Detection, type FileKind, type HarnessAdapter, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
 
 const NAME = 'Claude Code';
 const WRITE_TOOLS: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
-const SETTINGS_ARGS = ['--setting-sources', ''];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** CLI arguments for one run; the prompt goes to stdin. */
 export function claudeArgs(options: RunOptions, sessionId: string, mcpConfig = '{"mcpServers":{}}'): string[] {
   const permission = options.permission || PERMISSION_PROFILES.claude[0];
-  // Clean launch: no personal MCP servers or claude.ai connectors, Chrome, skills/commands or other customizations, so
-  // a delegation costs and behaves like running Claude Code on the task directly (and billing stays predictable).
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permission, ...SETTINGS_ARGS,
+  // Clean launch: no personal MCP servers or claude.ai connectors, Chrome or skills/commands, so
+  // a delegation behaves like running Claude Code on the task directly.
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permission,
     '--safe-mode', '--strict-mcp-config', '--mcp-config', mcpConfig, '--no-chrome', '--disable-slash-commands'];
   // Harness prompts are never bridged into Geode (D8): tighter profiles deny instead of waiting.
   if (permission !== 'bypassPermissions') args.push('--permission-prompts', 'none');
@@ -29,7 +28,7 @@ export function claudeArgs(options: RunOptions, sessionId: string, mcpConfig = '
   return args;
 }
 
-function validate(options: RunOptions): RunError | undefined {
+export function validateClaude(options: RunOptions): RunError | undefined {
   if (options.permission && !(PERMISSION_PROFILES.claude as readonly string[]).includes(options.permission)) return { code: 'invalid_options', message: `Unknown Claude Code permission profile: ${options.permission}` };
   if (options.effort && !(EFFORTS.claude as readonly string[]).includes(options.effort)) return { code: 'invalid_options', message: `Claude Code effort must be one of ${EFFORTS.claude.join(', ')}.` };
   if (options.model && !/^[\w.:\-[\]/]+$/.test(options.model)) return { code: 'invalid_options', message: `Invalid Claude Code model name: ${options.model}` };
@@ -47,42 +46,40 @@ export async function detectClaude(options: DetectOptions & { cwd?: string } = {
     const version = await capture(path, ['--version'], { env, timeoutMs: 15_000, signal: options.signal });
     const parsed = /(\d+\.\d+\.\d+[\w.-]*)/.exec(version.stdout);
     if (version.code !== 0 || !parsed) return { ...base, installed: true, path, auth: { mode: 'unknown' }, usable: false, problem: `claude --version failed${version.timedOut ? ' (timed out)' : ''}.` };
-    const status = await capture(path, [...SETTINGS_ARGS, 'auth', 'status', '--json'], { cwd: options.cwd, env, timeoutMs: 20_000, signal: options.signal });
+    const status = await capture(path, ['auth', 'status', '--json'], { cwd: options.cwd, env, timeoutMs: 20_000, signal: options.signal });
     const auth = claudeAuth(status.stdout);
-    const usable = status.code === 0 && auth.mode === 'plan';
+    const usable = authenticated(auth.mode);
     return {
       ...base, installed: true, path, version: parsed[1], auth, usable,
-      ...(usable ? {} : { problem: auth.mode === 'unknown' ? 'Claude Code plan sign-in could not be confirmed.' : auth.mode === 'signed-out' ? 'Claude Code is not signed in. Run `claude auth login` with your Claude plan.' : `Claude Code is using ${auth.detail ?? 'API-key'} billing; Code Mode delegates only on your Claude plan.` }),
+      ...(usable ? {} : { problem: auth.mode === 'signed-out' ? 'Claude Code is not signed in. Run `claude auth login`.' : 'Claude Code sign-in could not be confirmed.' }),
     };
   } catch (error) {
     return { ...base, installed: true, path, auth: { mode: 'unknown' }, usable: false, problem: `Claude Code could not be checked: ${(error as Error).message}` };
   }
 }
 
-/** Maps `claude auth status --json` to an auth mode. Runs require this preflight and the init/overage stream guards. */
+/** Maps `claude auth status --json` to an auth mode: a claude.ai login is a plan; any other login (API key, cloud provider) is a key. */
 export function claudeAuth(stdout: string): Detection['auth'] {
   let value: unknown;
   try { value = JSON.parse(stdout); } catch { return { mode: 'unknown', detail: 'unreadable auth status' }; }
   if (!isObject(value)) return { mode: 'unknown' };
-  if (value.loggedIn === false) return { mode: 'signed-out' };
+  if (value.loggedIn !== true) return { mode: 'signed-out' };
   const provider = str(value.apiProvider), method = str(value.authMethod);
-  if (provider && provider !== 'firstParty') return { mode: 'api-key', detail: provider };
-  if (value.loggedIn === true && provider === 'firstParty' && method === 'claude.ai' && (value.apiKeySource == null || value.apiKeySource === 'none')) return { mode: 'plan', ...(str(value.subscriptionType) ? { detail: str(value.subscriptionType) } : {}) };
-  if (method && /api.?key|console|helper/i.test(method)) return { mode: 'api-key', detail: method };
-  return { mode: 'unknown', ...(method ? { detail: method } : {}) };
+  if (method === 'claude.ai' && (!provider || provider === 'firstParty')) return { mode: 'plan', ...(str(value.subscriptionType) ? { detail: str(value.subscriptionType) } : {}) };
+  const detail = provider && provider !== 'firstParty' ? provider : method;
+  return { mode: 'api-key', ...(detail ? { detail } : {}) };
 }
 
 export async function runClaude(options: RunOptions): Promise<RunResult> {
-  const invalid = validate(options);
+  const invalid = validateClaude(options);
   if (invalid) return refused('claude', options, invalid);
   const detection = await detectClaude({ binaryPath: options.binaryPath, env: options.env, signal: options.signal, cwd: options.cwd });
   if (options.signal?.aborted) return refused('claude', options, { code: 'cancelled', message: 'The delegation was stopped before it started.' });
-  if (!detection.usable || !detection.path) return refused('claude', options, { code: detection.auth.mode === 'api-key' ? 'billing_api_key' : 'harness_unavailable', message: detection.problem ?? 'Claude Code is unavailable.' });
+  if (!detection.usable || !detection.path) return refused('claude', options, { code: 'harness_unavailable', message: detection.problem ?? 'Claude Code is unavailable.' });
   const state = new RunState('claude', options);
   const sessionId = options.resume ?? randomUUID();
   state.session(sessionId);
   const pendingWrites = new Map<string, { path: string; kind?: FileKind }>();
-  let initSeen = false;
   let decided: { status: RunStatus; error?: RunError } | undefined;
   let limit: RunError | undefined;
   let mcpDir: string | undefined;
@@ -93,21 +90,10 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
     writeFileSync(mcpConfig, '{"mcpServers":{}}');
     const outcome = await streamJsonl(detection.path, claudeArgs(options, sessionId, mcpConfig), {
     cwd: options.cwd, env: scrubEnv('claude', options.env), stdin: options.prompt, signal: options.signal,
-    onObject(event, control) {
+    onObject(event) {
       const type = str(event.type);
-      if (type === 'system' && event.subtype === 'init') {
-        initSeen = true;
-        if (str(event.session_id)) state.session(str(event.session_id)!);
-        // The preflight verifies stored plan auth; init must independently report no API key.
-        if (event.apiKeySource === 'none') state.billing = 'Claude plan (init apiKeySource: none)';
-        else {
-          control.halt('refused', { code: 'billing_api_key', message: `Claude Code reported API-key billing (apiKeySource: ${JSON.stringify(event.apiKeySource ?? null)}); Code Mode delegates only on your Claude plan. Remove the API key or apiKeyHelper from its configuration.` });
-        }
-        return;
-      }
-      if (type === 'system') return;
-      if (!initSeen) {
-        control.halt('refused', { code: 'billing_unverified', message: 'Claude Code started work before reporting its billing source; the delegation was stopped.' });
+      if (type === 'system') {
+        if (event.subtype === 'init' && str(event.session_id)) state.session(str(event.session_id)!);
         return;
       }
       if (type === 'rate_limit_event' && isObject(event.rate_limit_info)) {
@@ -126,9 +112,7 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
         if (!Object.keys(windows).length && str(info.rateLimitType)) {
           state.rateLimit({ harness: 'claude', window: str(info.rateLimitType)!, usingOverage, ...(typeof info.resetsAt === 'number' ? { resetsAt: info.resetsAt } : {}), ...(str(info.status) ? { status: str(info.status) } : {}) });
         }
-        if (usingOverage) {
-          control.halt('stopped', { code: 'billing_overage', message: 'Claude Code switched to overage (extra usage beyond your plan); the delegation was stopped. It can resume once your plan window resets.', ...(typeof info.resetsAt === 'number' ? { resetsAt: info.resetsAt } : {}) });
-        } else if (info.status === 'rejected') {
+        if (info.status === 'rejected') {
           limit = { code: 'plan_limit', message: 'Your Claude plan limit was reached.', ...(typeof info.resetsAt === 'number' ? { resetsAt: info.resetsAt } : {}) };
         }
         return;
@@ -190,5 +174,6 @@ export async function runClaude(options: RunOptions): Promise<RunResult> {
 export const claudeAdapter: HarnessAdapter = {
   id: 'claude', name: NAME,
   detect: detectClaude,
+  validate: validateClaude,
   run: runClaude,
 };

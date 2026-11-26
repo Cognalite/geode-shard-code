@@ -1,6 +1,5 @@
-// Opt-in live smoke: one tiny real run per installed harness on the owner's plans, in throwaway git repos.
-// Not part of the test suite. Usage: bun scripts/live-smoke.ts [claude] [codex] [pi]
-// Bogus API-key variables are set in the base environment on purpose: the adapters must strip them.
+// Opt-in live smoke: one tiny real run per installed harness with the owner's sign-ins, in throwaway git repos.
+// Not part of the test suite. Usage: bun scripts/live-smoke.ts [claude] [codex] [agy] [pi]
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,9 +10,9 @@ import type { HarnessId, RunOptions, RunResult } from '../server/harness/types';
 const MODELS: Record<HarnessId, Pick<RunOptions, 'model' | 'effort'>> = {
   claude: { model: 'sonnet', effort: 'low' },
   codex: { model: 'gpt-6-luna', effort: 'low' },
-  pi: { model: 'gpt-5.6-luna', effort: 'low' },
+  agy: { effort: 'low' },
+  pi: { effort: 'low' },
 };
-const BOGUS = { ANTHROPIC_API_KEY: 'sk-ant-api03-smoke-bogus', OPENAI_API_KEY: 'sk-smoke-bogus', CODEX_API_KEY: 'sk-smoke-bogus' };
 
 function repo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'code-mode-smoke-'));
@@ -24,7 +23,7 @@ function repo(): string {
 }
 
 const summary = (result: RunResult) => ({
-  status: result.status, error: result.error, sessionId: result.sessionId, billing: result.billing,
+  status: result.status, error: result.error, sessionId: result.sessionId,
   text: result.text.slice(0, 200), filesTouched: result.filesTouched, usage: result.usage, rateLimits: result.rateLimits,
   durationMs: result.durationMs, exitCode: result.exitCode,
 });
@@ -38,7 +37,7 @@ async function smoke(id: HarnessId) {
   try {
     const progress: string[] = [];
     const before = await snapshot(cwd);
-    const first = await adapter.run({ prompt: 'Create a file named hello.txt in the current folder containing the single word hi and a newline. Reply in one short sentence.', cwd, ...MODELS[id], env: { ...process.env, ...BOGUS }, onEvent: event => { if (event.type === 'progress') progress.push(event.text); } });
+    const first = await adapter.run({ prompt: 'Create a file named hello.txt in the current folder containing the single word hi and a newline. Reply in one short sentence.', cwd, ...MODELS[id], onEvent: event => { if (event.type === 'progress') progress.push(event.text); } });
     const after = await snapshot(cwd);
     console.log('run:', JSON.stringify(summary(first), null, 1));
     console.log('progress:', JSON.stringify(progress));
@@ -52,7 +51,7 @@ async function smoke(id: HarnessId) {
   }
 }
 
-const wanted = (process.argv.slice(2).length ? process.argv.slice(2) : ['claude', 'codex', 'pi']) as HarnessId[];
+const wanted = (process.argv.slice(2).length ? process.argv.slice(2) : ['claude', 'codex', 'agy', 'pi']) as HarnessId[];
 for (const id of new Set(wanted)) {
   try { await smoke(id); }
   catch (error) {

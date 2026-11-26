@@ -15,7 +15,7 @@ const record = (extra: Partial<DelegationRecord> = {}): DelegationRecord => ({ i
 function service(run: HarnessAdapter['run']) {
   const kv = memoryKV();
   const adapter: HarnessAdapter = { id: 'claude', name: 'fake', detect: async () => ready, run };
-  return { kv, service: new DelegationService(kv, { adapters: { claude: adapter, codex: adapter, pi: adapter } }) };
+  return { kv, service: new DelegationService(kv, { adapters: { claude: adapter, codex: adapter, agy: adapter, pi: adapter } }) };
 }
 
 test('job starts before the harness; tool hand-off returns while it runs, then sends progress and one bounded result', async () => {

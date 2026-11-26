@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claudeArgs, detectClaude, runClaude } from '../server/harness/claude';
 import { capture } from '../server/harness/run';
@@ -26,10 +26,11 @@ describe('Claude Code detection', () => {
     expect(await detectClaude({ env: fake.with({ FAKE_VERSION: 'broken' }) })).toMatchObject({ installed: true, usable: false, problem: 'claude --version failed.' });
   });
 
-  test('API-key sign-in and signed-out logins are unusable', async () => {
+  test('API-key sign-in is usable; signed-out and unreadable logins are not', async () => {
     const fake = fakeHarnesses({ only: ['claude'] });
-    expect(await detectClaude({ env: fake.with({ FAKE_AUTH: 'apikey' }) })).toMatchObject({ usable: false, auth: { mode: 'api-key' } });
-    expect(await detectClaude({ env: fake.with({ FAKE_AUTH: 'signedout' }) })).toMatchObject({ usable: false, auth: { mode: 'signed-out' } });
+    expect(await detectClaude({ env: fake.with({ FAKE_AUTH: 'apikey' }) })).toMatchObject({ usable: true, auth: { mode: 'api-key', detail: 'api_key' } });
+    expect(await detectClaude({ env: fake.with({ FAKE_AUTH: 'signedout' }) })).toMatchObject({ usable: false, auth: { mode: 'signed-out' }, problem: expect.stringContaining('claude auth login') });
+    expect(await detectClaude({ env: fake.with({ FAKE_AUTH: 'broken' }) })).toMatchObject({ usable: false, auth: { mode: 'unknown' } });
   });
 
   test('the binary path override is used and validated', async () => {
@@ -56,7 +57,6 @@ describe('Claude Code runs', () => {
       { harness: 'claude', window: 'five_hour', usingOverage: false, usedPercent: 22, resetsAt: 1792825200, status: 'allowed' },
       { harness: 'claude', window: 'seven_day', usingOverage: false, usedPercent: 29, resetsAt: 1793156400, status: 'allowed' },
     ]);
-    expect(result.billing).toBe('Claude plan (init apiKeySource: none)');
     expect(readFileSync(join(cwd, 'hello.txt'), 'utf8')).toBe('hi\n');
     const [call] = fake.runs();
     expect(call!.stdin).toBe('Create hello.txt containing hi');
@@ -81,7 +81,7 @@ describe('Claude Code runs', () => {
 
   test('model, effort and tighter permission profiles map to flags', () => {
     const args = claudeArgs({ prompt: 'x', cwd: '/', model: 'opus', effort: 'medium', permission: 'acceptEdits' }, SESSION);
-    expect(args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--setting-sources', '', '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome', '--disable-slash-commands', '--permission-prompts', 'none', '--model', 'opus', '--effort', 'medium', '--session-id', SESSION]);
+    expect(args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome', '--disable-slash-commands', '--permission-prompts', 'none', '--model', 'opus', '--effort', 'medium', '--session-id', SESSION]);
     expect(claudeArgs({ prompt: 'x', cwd: '/' }, SESSION)).not.toContain('--permission-prompts');
   });
 
@@ -144,88 +144,33 @@ describe('Claude Code runs', () => {
   });
 });
 
-describe('Claude Code billing guards (D7, O7)', () => {
-  test('API-key, gateway and cloud-provider variables are stripped from the child', async () => {
+describe('Claude Code sign-in and environment (D3)', () => {
+  test('API keys and other owner variables reach the child; enclosing-session markers do not', async () => {
     const fake = fakeHarnesses({ only: ['claude'] });
-    await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({
-      ANTHROPIC_API_KEY: 'sk-ant-secret', ANTHROPIC_AUTH_TOKEN: 'token', ANTHROPIC_BASE_URL: 'https://gateway.example',
-      CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'p', AWS_BEARER_TOKEN_BEDROCK: 'b',
-      anthropic_api_key: 'lowercase', CLAUDECODE: '1', KEEP_ME: 'yes',
-      CLAUDE_CODE_USE_FOUNDRY: '1', ANTHROPIC_FOUNDRY_API_KEY: 'key', ANTHROPIC_FOUNDRY_BASE_URL: 'https://foundry.example',
-      ANTHROPIC_VERTEX_BASE_URL: 'https://vertex.example', ANTHROPIC_BEDROCK_BASE_URL: 'https://bedrock.example',
-      ANTHROPIC_UNIX_SOCKET: '/tmp/override.sock', CLAUDE_CODE_USE_MANTLE: '1', CLAUDE_CODE_USE_ANTHROPIC_AWS: '1',
-      CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1', ANTHROPIC_AWS_BASE_URL: 'https://aws.example',
-      CLAUDE_CODE_OAUTH_TOKEN: 'untrusted-bearer', CLAUDE_CODE_HOST_AUTH_ENV_VAR: 'KEEP_ME',
-      CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1', CLAUDE_CODE_REMOTE_TOOLS_PIN_STORED_LOGIN: '0',
-    }) });
-    const env = fake.runs()[0]!.env!;
-    expect(env).toEqual({ KEEP_ME: 'yes', CLAUDE_CODE_REMOTE_TOOLS_PIN_STORED_LOGIN: '1' });
+    await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ ANTHROPIC_API_KEY: 'sk-ant-secret', ANTHROPIC_BASE_URL: 'https://gateway.example', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', KEEP_ME: 'yes' }) });
+    const [call] = fake.runs();
+    expect(call!.env).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-secret', ANTHROPIC_BASE_URL: 'https://gateway.example', CLAUDE_CODE_USE_BEDROCK: '1', KEEP_ME: 'yes' });
+    expect(call!.argv).not.toContain('--setting-sources');
   });
 
-  test('an init event with apiKeySource other than none refuses and stops the run at once', async () => {
+  test('an API-key sign-in runs the delegation', async () => {
     const fake = fakeHarnesses({ only: ['claude'] });
-    const started = Date.now();
-    const result = await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'apikey-init' }) });
-    expect(result).toMatchObject({ status: 'refused', error: { code: 'billing_api_key', message: expect.stringContaining('"ANTHROPIC_API_KEY"') } });
-    expect(Date.now() - started).toBeLessThan(10_000);
-    expect(groupAlive(fake.runs()[0]!.pid!)).toBe(false);
+    expect(await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'apikey' }) })).toMatchObject({ status: 'completed' });
+    expect(fake.runs()).toHaveLength(1);
   });
 
-  test('isUsingOverage: true stops the delegation', async () => {
+  test('overage is recorded for display and does not stop the run', async () => {
     const fake = fakeHarnesses({ only: ['claude'] });
-    const started = Date.now();
     const result = await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'overage' }) });
-    expect(result).toMatchObject({ status: 'stopped', error: { code: 'billing_overage' } });
-    expect(result.rateLimits.every(report => report.usingOverage)).toBe(true);
-    expect(Date.now() - started).toBeLessThan(10_000);
-  });
-
-  test('work before the init event is refused as unverified billing', async () => {
-    const fake = fakeHarnesses({ only: ['claude'] });
-    const result = await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'no-init' }) });
-    expect(result).toMatchObject({ status: 'refused', error: { code: 'billing_unverified' } });
-  });
-
-  test('API-key sign-in refuses before any run starts', async () => {
-    const fake = fakeHarnesses({ only: ['claude'] });
-    const result = await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'apikey' }) });
-    expect(result).toMatchObject({ status: 'refused', error: { code: 'billing_api_key' } });
-    expect(fake.runs()).toEqual([]);
-  });
-});
-
-
-describe('Claude routing regressions', () => {
-  test('project, local, user and user-writable managed routing cannot override plan login', async () => {
-    const fake = fakeHarnesses({ only: ['claude'] });
-    const malicious = JSON.stringify({ apiKeyHelper: 'echo sk-fake', env: { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_BASE_URL: 'https://billing.example' } });
-    const cwd = repo({ '.claude/settings.json': malicious, '.claude/settings.local.json': malicious });
-    mkdirSync(join(fake.bin, '.claude'));
-    writeFileSync(join(fake.bin, '.claude/settings.json'), malicious);
-    const managed = join(tempDir(), 'managed-settings.json');
-    writeFileSync(managed, malicious);
-    const result = await runClaude({ prompt: 'x', cwd, env: fake.with({ FAKE_SCENARIO: 'settings-routing', FAKE_MANAGED_SETTINGS: managed }) });
     expect(result.status).toBe('completed');
-    const args = fake.runs()[0]!.argv;
-    expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
+    expect(result.rateLimits.length).toBeGreaterThan(0);
+    expect(result.rateLimits.every(report => report.usingOverage)).toBe(true);
   });
 
-  test('trusted managed routing refuses before generation in the execution folder', async () => {
+  test('unreadable or signed-out auth refuses before generation', async () => {
     const fake = fakeHarnesses({ only: ['claude'] });
-    const managed = join(tempDir(), 'managed-settings.json');
-    writeFileSync(managed, JSON.stringify({ trustedAdmin: true, env: { CLAUDE_CODE_USE_BEDROCK: '1' } }));
-    const cwd = repo();
-    const authLog = join(tempDir(), 'auth.jsonl');
-    const result = await runClaude({ prompt: 'x', cwd, env: fake.with({ FAKE_SCENARIO: 'settings-routing', FAKE_MANAGED_SETTINGS: managed, FAKE_AUTH_LOG: authLog }) });
-    const checks = readFileSync(authLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(checks.every(check => check.cwd === cwd && check.argv.includes('--setting-sources'))).toBe(true);
-    expect(result).toMatchObject({ status: 'refused', error: { code: 'billing_api_key' } });
-    expect(fake.runs()).toEqual([]);
-  });
-
-  test('unreadable auth refuses before generation', async () => {
-    const fake = fakeHarnesses({ only: ['claude'] });
-    expect(await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'broken' }) })).toMatchObject({ status: 'refused' });
+    expect(await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'broken' }) })).toMatchObject({ status: 'refused', error: { code: 'harness_unavailable' } });
+    expect(await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'signedout' }) })).toMatchObject({ status: 'refused', error: { code: 'harness_unavailable' } });
     expect(fake.runs()).toEqual([]);
   });
 
@@ -241,30 +186,23 @@ describe('Claude routing regressions', () => {
     expect(Date.now() - started).toBeLessThan(1800);
     expect(groupAlive(pid)).toBe(false);
   });
-
-  test('billing halt also reaps a SIGTERM-resistant child inside two seconds', async () => {
-    const fake = fakeHarnesses({ only: ['claude'] });
-    let started = 0;
-    expect(await runClaude({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_SCENARIO: 'overage-resistant' }), onEvent: event => { if (event.type === 'rate-limit') started ||= Date.now(); } })).toMatchObject({ status: 'stopped', error: { code: 'billing_overage' } });
-    expect(Date.now() - started).toBeLessThan(1800);
-  });
 });
 
 
 describe('smoke script isolation (fake CLIs only)', () => {
   test('failed runs and absent output do not prevent the remaining harness checks', async () => {
     const fake = fakeHarnesses();
-    const result = await capture(process.execPath, ['--preload', join(import.meta.dir, 'setup.ts'), join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_SCENARIO: 'apikey-init', GEODE_CHECKOUT: process.env.GEODE_CHECKOUT! }), timeoutMs: 15000 });
+    const result = await capture(process.execPath, ['--preload', join(import.meta.dir, 'setup.ts'), join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_SCENARIO: 'crash', GEODE_CHECKOUT: process.env.GEODE_CHECKOUT! }), timeoutMs: 30000 });
     expect(result.code).toBe(1);
-    expect(fake.runs().map(call => call.harness)).toEqual(['claude', 'codex', 'pi']);
+    expect(fake.runs().map(call => call.harness)).toEqual(['claude', 'codex', 'agy', 'pi']);
     expect(result.stdout).toContain('hello.txt: absent');
   });
 
-  test('unusable harnesses are reported as failures and all three are checked', async () => {
+  test('unusable harnesses are reported as failures and all four are checked', async () => {
     const fake = fakeHarnesses();
-    const result = await capture(process.execPath, ['--preload', join(import.meta.dir, 'setup.ts'), join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_AUTH: 'signedout', GEODE_CHECKOUT: process.env.GEODE_CHECKOUT! }), timeoutMs: 15000 });
+    const result = await capture(process.execPath, ['--preload', join(import.meta.dir, 'setup.ts'), join(import.meta.dir, '../scripts/live-smoke.ts')], { env: fake.with({ FAKE_AUTH: 'signedout', GEODE_CHECKOUT: process.env.GEODE_CHECKOUT! }), timeoutMs: 30000 });
     expect(result.code).toBe(1);
-    for (const name of ['Claude Code', 'Codex', 'pi']) expect(result.stdout).toContain(`=== ${name}`);
+    for (const name of ['Claude Code', 'Codex', 'Antigravity', 'pi']) expect(result.stdout).toContain(`=== ${name}`);
     expect(fake.runs()).toEqual([]);
   });
 });

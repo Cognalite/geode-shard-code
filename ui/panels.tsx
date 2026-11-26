@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { Badge, Button, EmptyState, Field, Meter, Notice, Select, Spinner, TextField, type BadgeTone } from '@geode/ui';
 import { invalidate, post, useRouteCall, useShared } from './store';
-import { HARNESS_LABELS, HARNESS_ORDER, type BranchList, type DelegationSummary, type GitSummary, type HarnessView, type RateLimitReport } from './types';
+import { HARNESS_LABELS, HARNESS_ORDER, type BranchList, type DelegationSummary, type GitSummary, type HarnessId, type HarnessView, type RateLimitReport } from './types';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -120,14 +120,22 @@ export function usageHeadline(view: HarnessView): { short: string; label: string
   return { short: `${name} ${Math.round(best.report.usedPercent!)}%`, label: `${name} ${windowLabel(best.report).toLowerCase()} ${Math.round(best.report.usedPercent!)}% used` };
 }
 
+/** One harness's reported plan windows, or nothing when it reported none. */
+export function HarnessUsage({ entry }: { entry?: HarnessView['usage'][HarnessId] }) {
+  if (!entry?.reports.length) return null;
+  return <>
+    {entry.reports.map(report => <Meter key={report.window} label={windowLabel(report)} value={report.usedPercent ?? 0} tone="auto" valueText={`${Math.round(report.usedPercent ?? 0)}%${resets(report) ? ` · ${resets(report)}` : ''}`} />)}
+    {entry.source === 'last-run' && <span className="code-mode-muted">From the last delegation, {new Date(entry.at).toLocaleString(undefined, { hour: 'numeric', minute: '2-digit', month: 'short', day: 'numeric' })}.</span>}
+  </>;
+}
+
 export function UsageList({ view }: { view: HarnessView }) {
   return <ul className="code-mode-usage">{HARNESS_ORDER.map(id => {
     const detection = view.detections[id], usage = view.usage[id];
     return <li key={id}>
-      <div className="code-mode-delegation-head"><strong>{HARNESS_LABELS[id]}</strong><span className="code-mode-muted">{detection?.usable ? `${detection.version ?? ''} · plan sign-in` : detection?.problem ?? 'Not checked'}</span></div>
-      {usage?.reports.length ? usage.reports.map(report => <Meter key={report.window} label={windowLabel(report)} value={report.usedPercent ?? 0} tone="auto" valueText={`${Math.round(report.usedPercent ?? 0)}%${resets(report) ? ` · ${resets(report)}` : ''}`} />)
-        : detection?.usable && <span className="code-mode-muted">{id === 'pi' ? 'pi reports no plan windows.' : 'No usage reported yet; it appears after the first delegation.'}</span>}
-      {usage?.source === 'last-run' && <span className="code-mode-muted">From the last delegation, {new Date(usage.at).toLocaleString(undefined, { hour: 'numeric', minute: '2-digit', month: 'short', day: 'numeric' })}.</span>}
+      <div className="code-mode-delegation-head"><strong>{HARNESS_LABELS[id]}</strong><span className="code-mode-muted">{detection?.usable ? detection.version ?? 'Ready' : detection?.problem ?? 'Not checked'}</span></div>
+      {usage?.reports.length ? <HarnessUsage entry={usage} />
+        : detection?.usable && <span className="code-mode-muted">{id === 'agy' || id === 'pi' ? `${HARNESS_LABELS[id]} reports no plan windows.` : 'No usage reported yet; it appears after the first delegation.'}</span>}
     </li>;
   })}</ul>;
 }

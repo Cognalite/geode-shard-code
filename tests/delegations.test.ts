@@ -14,7 +14,7 @@ import { cleanupTemps, fakeHarnesses, git, repo, waitFor } from './helpers';
 afterAll(cleanupTemps);
 
 const ready = (harness: HarnessId): Detection => ({ harness, name: harness, installed: true, usable: true, version: '1.0.0', auth: { mode: 'plan' } });
-const detections = { claude: ready('claude'), codex: ready('codex'), pi: ready('pi') };
+const detections = { claude: ready('claude'), codex: ready('codex'), agy: ready('agy'), pi: ready('pi') };
 const setup = (vars: Record<string, string> = {}) => {
   const fake = fakeHarnesses();
   const kv = memoryKV(), events: unknown[] = [];
@@ -32,7 +32,7 @@ describe('delegation service (D6, D9)', () => {
     expect(started.record).toMatchObject({ chatId: 'chat-1', harness: 'claude', title: 'Say hi', status: 'running', root: dir, folder: dir });
     expect((await service.get(started.record.id))?.status).toBe('running');
     const final = await started.settled;
-    expect(final).toMatchObject({ status: 'completed', harness: 'claude', filesTouched: ['hello.txt'], billing: expect.stringContaining('Claude plan') });
+    expect(final).toMatchObject({ status: 'completed', harness: 'claude', filesTouched: ['hello.txt'] });
     expect(final.changes!.files).toEqual([
       { path: 'extra.txt', source: 'git', confidence: 'observed', fingerprint: expect.any(String) },
       { path: 'hello.txt', source: 'both', confidence: 'reported', fingerprint: expect.any(String) },
@@ -102,7 +102,7 @@ describe('delegation service (D6, D9)', () => {
     const dir = repo();
     const none = { ...defaultSettings(), defaultHarness: 'none' as const };
     await expect(service.start({ chatId: 'c', chatFolder: dir, task: 'x', title: 'X' }, none, detections)).rejects.toMatchObject({ code: 'no_harness', message: expect.stringContaining('Do the work yourself') });
-    const missing = { claude: { ...ready('claude'), usable: false }, codex: { ...ready('codex'), usable: false }, pi: { ...ready('pi'), usable: false } };
+    const missing = { claude: { ...ready('claude'), usable: false }, codex: { ...ready('codex'), usable: false }, agy: { ...ready('agy'), usable: false }, pi: { ...ready('pi'), usable: false } };
     await expect(service.start({ chatId: 'c', chatFolder: dir, task: 'x', title: 'X' }, defaultSettings(), missing)).rejects.toMatchObject({ code: 'no_harness' });
     await expect(service.start({ chatId: 'c', chatFolder: dir, task: ' ', title: 'X' }, defaultSettings(), detections)).rejects.toMatchObject({ code: 'invalid_task' });
     await expect(service.start({ chatId: 'c', chatFolder: dir, task: 'x', title: 'x'.repeat(121) }, defaultSettings(), detections)).rejects.toMatchObject({ code: 'invalid_title' });
@@ -169,6 +169,41 @@ describe('code tools (marked scope)', () => {
     expect((await call('delegate', { task: 'x', title: 'Y', harness: 'gemini' }))).toMatchObject({ error: true, errorCode: 'invalid_arguments' });
   });
 
+  test('delegate model and effort: argument, then configured value, then the CLI default', async () => {
+    const { call, kv, service, fake } = toolSetup();
+    const flags = (index: number) => { const argv = fake.runs()[index]!.argv; const value = (name: string) => argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined; return { model: value('--model'), effort: value('--effort') }; };
+    const run = async (args: Record<string, unknown>) => {
+      expect((await call('delegate', { task: 'x', title: 'T', newSession: true, ...args })).error).toBeUndefined();
+      await waitFor(() => service.running().length === 0, 15_000);
+    };
+    await run({});
+    expect(flags(0)).toEqual({ model: undefined, effort: undefined });
+    const settings = defaultSettings();
+    Object.assign(settings.harnesses.claude, { model: 'sonnet', effort: 'low' });
+    await kv.set('settings', settings);
+    await run({});
+    expect(flags(1)).toEqual({ model: 'sonnet', effort: 'low' });
+    await run({ model: 'opus', effort: 'max' });
+    expect(flags(2)).toEqual({ model: 'opus', effort: 'max' });
+    await run({ effort: 'high' });
+    expect(flags(3)).toEqual({ model: 'sonnet', effort: 'high' });
+    expect((await service.list())[0]).toMatchObject({ model: 'sonnet', effort: 'high' });
+    // Codex accepts `ultra`; the codex adapter receives the override.
+    await run({ harness: 'codex', model: 'gpt-6-astra', effort: 'ultra' });
+    expect(fake.runs()[4]!.argv).toEqual(expect.arrayContaining(['-m', 'gpt-6-astra', '-c', "model_reasoning_effort='ultra'"]));
+  });
+
+  test('delegate refuses a model or effort the chosen harness rejects before anything starts', async () => {
+    const { call, service, fake, jobs } = toolSetup();
+    expect(await call('delegate', { task: 'x', title: 'T', effort: 'ultra' })).toMatchObject({ error: true, errorCode: 'invalid_arguments', text: expect.stringContaining('Claude Code effort must be one of') });
+    expect(await call('delegate', { task: 'x', title: 'T', harness: 'pi', effort: 'ultra' })).toMatchObject({ error: true, errorCode: 'invalid_arguments' });
+    expect(await call('delegate', { task: 'x', title: 'T', harness: 'agy', model: 'bad model' })).toMatchObject({ error: true, errorCode: 'invalid_arguments', text: expect.stringContaining('Antigravity model') });
+    expect(await call('delegate', { task: 'x', title: 'T', model: 'x'.repeat(201) })).toMatchObject({ error: true, errorCode: 'invalid_arguments' });
+    expect(fake.runs()).toEqual([]);
+    expect(await service.list()).toEqual([]);
+    expect(jobs.records.size).toBe(0);
+  });
+
   test('delegate without a task forwards the owner\'s latest message verbatim, plus optional context', async () => {
     const asked: string[] = [];
     const { call, service, fake } = toolSetup(async chatId => { asked.push(chatId); return 'Create hello.txt containing hi.\nDo not run the full test tiers.'; });
@@ -216,7 +251,7 @@ describe('per-turn notes (D5)', () => {
     expect(await codeContext(input(['other']), deps)).toEqual([]);
     const notes = await codeContext(input(['code']), deps);
     expect(notes.map(note => note.id)).toEqual(['harnesses', 'git']);
-    expect(notes[0]!.text).toContain('Default harness: Claude Code 1.0.0.');
+    expect(notes[0]!.text).toContain('Default harness: Claude Code 1.0.0 (harness default).');
     expect(notes[1]!.text).toBe('Git: branch main, no upstream.\nWorking tree clean.');
     const done = await (await service.start({ chatId: 'c1', chatFolder: dir, task: 'x', title: 'Done job' }, defaultSettings(), detections)).settled;
     const later = await codeContext(input(['code']), deps);
@@ -229,5 +264,22 @@ describe('per-turn notes (D5)', () => {
     const plain = await codeContext({ ...input(['code']), chat: { id: 'c2', folder: '/', marks: ['code'] } }, deps);
     expect(plain.map(note => note.id)).toEqual(['harnesses']);
     expect(readFileSync(join(dir, 'README.md'), 'utf8')).toBe('hello\n');
+  });
+
+  test('orchestrator instructions reach marked chats only, and only when set', async () => {
+    const { kv, service } = setup();
+    const harnesses = new HarnessStatusCache(60_000, async () => detections, async () => []);
+    const deps = { kv, harnesses, delegations: service, shardId: 'code' };
+    const input = (marks?: string[]) => ({ chat: { id: 'c1', folder: '/', ...(marks ? { marks } : {}) }, run: {}, budget: { maxChars: 16_000 } });
+    await kv.set('settings', { ...defaultSettings(), instructions: '   ' });
+    expect((await codeContext(input(['code']), deps)).map(note => note.id)).toEqual(['harnesses']);
+    await kv.set('settings', { ...defaultSettings(), instructions: 'Use codex gpt-6-astra for major tasks.' });
+    expect(await codeContext(input(), deps)).toEqual([]);
+    expect(await codeContext(input(['other']), deps)).toEqual([]);
+    const notes = await codeContext(input(['code']), deps);
+    expect(notes.find(note => note.id === 'orchestrator-instructions')).toEqual({
+      id: 'orchestrator-instructions', label: 'Code Mode: orchestrator instructions', quietRemoval: true,
+      text: "The owner's orchestrator instructions:\nUse codex gpt-6-astra for major tasks.",
+    });
   });
 });

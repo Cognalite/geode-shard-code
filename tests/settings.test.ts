@@ -14,16 +14,18 @@ import { join } from 'node:path';
 afterAll(cleanupTemps);
 
 const detection = (harness: HarnessId, usable: boolean, extra: Partial<Detection> = {}): Detection => ({ harness, name: harness, installed: usable, usable, auth: { mode: usable ? 'plan' : 'unknown' }, ...(usable ? { version: '1.0.0' } : { problem: `${harness} missing` }), ...extra });
-const all = (claude: boolean, codex: boolean, pi: boolean) => ({ claude: detection('claude', claude), codex: detection('codex', codex), pi: detection('pi', pi) });
+const all = (claude: boolean, codex: boolean, pi: boolean, agy = false) => ({ claude: detection('claude', claude), codex: detection('codex', codex), agy: detection('agy', agy), pi: detection('pi', pi) });
 
 describe('Code settings model (D10)', () => {
   test('defaults: full-permission profiles, automatic default, worktrees off, geode/ prefix', () => {
     const value = defaultSettings();
     expect(value).toEqual({
       defaultHarness: 'auto',
+      instructions: '',
       harnesses: {
         claude: { enabled: true, binaryPath: '', model: '', effort: '', permission: 'bypassPermissions' },
         codex: { enabled: true, binaryPath: '', model: '', effort: '', permission: 'full', network: true },
+        agy: { enabled: true, binaryPath: '', model: '', effort: '', permission: 'dangerously-skip-permissions' },
         pi: { enabled: true, binaryPath: '', model: '', effort: '', permission: 'unrestricted' },
       },
       worktrees: { byDefault: false, location: '', branchPrefix: 'geode/', autoCleanup: false },
@@ -39,16 +41,24 @@ describe('Code settings model (D10)', () => {
     value.harnesses.claude.effort = 'ultra';
     value.harnesses.claude.binaryPath = 'claude';
     value.harnesses.pi.model = 'anthropic/x';
+    value.harnesses.agy.effort = 'ultra';
+    value.harnesses.agy.permission = 'auto';
     value.harnesses.codex.permission = 'bypassPermissions';
+    value.instructions = 'x'.repeat(8_001);
     value.worktrees.branchPrefix = '../x';
     value.worktrees.location = 'relative';
     value.indicators.extra = true;
     const result = validateSettings(value);
     expect(result.ok).toBe(false);
     expect(Object.keys((result as { errors: Record<string, string> }).errors).sort()).toEqual([
-      'defaultHarness', 'harnesses.claude.binaryPath', 'harnesses.claude.effort', 'harnesses.codex.permission',
-      'harnesses.pi.model', 'indicators.extra', 'worktrees.branchPrefix', 'worktrees.location',
+      'defaultHarness', 'harnesses.agy.effort', 'harnesses.agy.permission', 'harnesses.claude.binaryPath', 'harnesses.claude.effort', 'harnesses.codex.permission',
+      'indicators.extra', 'instructions', 'worktrees.branchPrefix', 'worktrees.location',
     ]);
+    // Provider-prefixed pi models are the owner's configured providers; 8,000 characters of instructions fit and are trimmed.
+    const fits = { ...defaultSettings(), instructions: `  ${'y'.repeat(7_996)}  ` };
+    fits.harnesses.pi.model = 'anthropic/claude-x';
+    expect(validateSettings(fits)).toMatchObject({ ok: true, value: { instructions: 'y'.repeat(7_996), harnesses: { pi: { model: 'anthropic/claude-x' } } } });
+    expect(validateSettings({ ...defaultSettings(), instructions: 5 })).toMatchObject({ ok: false, errors: { instructions: expect.stringContaining('8,000') } });
     expect(validateSettings({})).toMatchObject({ ok: false, errors: { harnesses: 'Required.', defaultHarness: expect.any(String) } });
   });
 
@@ -62,10 +72,21 @@ describe('Code settings model (D10)', () => {
     expect(normalizeSettings(null)).toEqual(defaultSettings());
   });
 
+  test('settings saved before Antigravity and instructions existed normalize to their defaults', () => {
+    const { agy: _, ...harnesses } = defaultSettings().harnesses;
+    const { instructions: __, ...older } = { ...defaultSettings(), defaultHarness: 'codex' as const, harnesses: { ...harnesses, codex: { ...harnesses.codex, model: 'gpt-6.1-sol' } } };
+    expect(validateSettings(older).ok).toBe(false);
+    const value = normalizeSettings(older);
+    expect(value).toMatchObject({ defaultHarness: 'codex', instructions: '', harnesses: { codex: { model: 'gpt-6.1-sol' }, agy: defaultSettings().harnesses.agy } });
+    expect(validateSettings(value).ok).toBe(true);
+    expect(normalizeSettings({ ...defaultSettings(), instructions: 'x'.repeat(9_000) }).instructions).toBe('');
+  });
+
   test('harness choice: named, default, automatic order, or raw coding', () => {
     const settings = defaultSettings();
     expect(chooseHarness(settings, all(true, true, true))).toEqual({ harness: 'claude', reason: 'automatic' });
     expect(chooseHarness(settings, all(false, true, true))).toEqual({ harness: 'codex', reason: 'automatic' });
+    expect(chooseHarness(settings, all(false, false, true, true))).toEqual({ harness: 'agy', reason: 'automatic' });
     expect(chooseHarness(settings, all(true, true, true), 'pi')).toEqual({ harness: 'pi', reason: 'requested' });
     expect(() => chooseHarness(settings, all(true, false, true), 'codex')).toThrow('codex missing');
     expect(chooseHarness({ ...settings, defaultHarness: 'pi' }, all(true, true, true))).toEqual({ harness: 'pi', reason: 'default' });
@@ -161,7 +182,7 @@ describe('settings and harness routes', () => {
     const cache = new HarnessStatusCache(30_000, async options => { seen.push(options); return all(true, false, false); }, async () => []);
     const settings = defaultSettings(); settings.harnesses.claude.binaryPath = `${fake.bin}/claude`;
     await cache.get(settings);
-    expect(seen).toEqual([{ claude: { binaryPath: `${fake.bin}/claude` }, codex: {}, pi: {} }]);
+    expect(seen).toEqual([{ claude: { binaryPath: `${fake.bin}/claude` }, codex: {}, agy: {}, pi: {} }]);
   });
 });
 
@@ -169,17 +190,18 @@ describe('adapter registry', () => {
   test('a detector that throws disables only its own harness', async () => {
     const fake = fakeHarnesses();
     const broken: HarnessAdapter = { ...ADAPTERS.claude, detect: async () => { throw new Error('exploded'); } };
-    const result = await detectAll({ codex: { env: fake.env }, pi: { env: fake.env } }, { ...ADAPTERS, claude: broken });
+    const result = await detectAll({ codex: { env: fake.env }, agy: { env: fake.env }, pi: { env: fake.env } }, { ...ADAPTERS, claude: broken });
     expect(result.claude).toMatchObject({ usable: false, problem: 'Detection failed: exploded' });
     expect(result.codex.usable).toBe(true);
+    expect(result.agy.usable).toBe(true);
     expect(result.pi.usable).toBe(true);
   });
 
   test('a broken CLI disables only its adapter', async () => {
     const fake = fakeHarnesses();
     const env = fake.with({ FAKE_VERSION: 'broken' });
-    const result = await detectAll({ claude: { env }, codex: { env: fake.env }, pi: { env: fake.env } });
-    expect([result.claude.usable, result.codex.usable, result.pi.usable]).toEqual([false, true, true]);
+    const result = await detectAll({ claude: { env }, codex: { env: fake.env }, agy: { env }, pi: { env: fake.env } });
+    expect([result.claude.usable, result.codex.usable, result.agy.usable, result.pi.usable]).toEqual([false, true, false, true]);
   });
 
   test('startDelegation settles once and stop() cancels', async () => {
@@ -205,13 +227,18 @@ describe('prompt and note drafts (D5)', () => {
     expect(CODING_PROMPT).toContain('relay it in at most three sentences');
     expect(CODING_PROMPT).toContain('A harness result counts as checked');
     expect(CODING_PROMPT).toContain('If the owner names a harness');
+    expect(CODING_PROMPT).toContain('Follow the owner\'s orchestrator instructions when a note gives them, passing `harness`, `model` and `effort`');
     expect(CODING_PROMPT).toContain('When no harness is available, you write the code yourself');
     expect(CODING_PROMPT).not.toMatch(/\$\{|undefined/);
   });
 
-  test('the harness note names the default, other and unavailable harnesses', () => {
+  test('the harness note names the default, other, unavailable and turned-off harnesses with their model and effort', () => {
     const settings = defaultSettings();
-    expect(harnessNote(settings, all(true, true, false))).toBe('Default harness: Claude Code 1.0.0.\nAlso available: Codex 1.0.0.\nUnavailable: pi: pi missing.');
+    expect(harnessNote(settings, all(true, true, false))).toBe('Default harness: Claude Code 1.0.0 (harness default).\nAlso available: Codex 1.0.0 (harness default).\nUnavailable: Antigravity: agy missing; pi: pi missing.');
+    Object.assign(settings.harnesses.codex, { model: 'gpt-6-astra', effort: 'high' });
+    settings.harnesses.claude.effort = 'low';
+    settings.harnesses.pi.enabled = false;
+    expect(harnessNote(settings, all(true, true, false, true))).toBe('Default harness: Claude Code 1.0.0 (low effort).\nAlso available: Codex 1.0.0 (model gpt-6-astra, high effort), Antigravity 1.0.0 (harness default).\nTurned off: pi.');
     expect(harnessNote(settings, all(false, false, false))).toContain('Geode codes directly');
   });
 

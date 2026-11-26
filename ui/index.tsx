@@ -6,10 +6,10 @@ import CodeJobCard from './JobCard';
 import './code-mode.css';
 
 export default defineModule({
-  settings: [{ id: 'code', title: 'Code', description: 'Coding harnesses, worktrees, indicators and plan usage.', entry: 'code.settings' }],
+  settings: [{ id: 'code', title: 'Code', description: 'Harnesses, orchestrator, worktrees and composer indicators.', entry: 'code.settings' }],
   entries: {
     'code.bar': { component: CodeBar, description: 'New-chat Chat/Code mode toggle below the composer, and the Code indicator and git/delegation bar above the composer on code chats.' },
-    'code.settings': { component: CodeSettings, description: 'Code settings: harnesses, worktrees, indicators and plan usage.' },
+    'code.settings': { component: CodeSettings, description: 'Code settings: harnesses, orchestrator, worktrees and composer indicators.' },
   },
   wrap: {
     'composer.root': (Inner: UiComponent) => function CodeComposer(props: Record<string, unknown>) {

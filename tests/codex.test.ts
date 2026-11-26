@@ -15,9 +15,9 @@ describe('Codex detection', () => {
     expect(await detectCodex({ env: fake.env })).toMatchObject({ installed: true, usable: true, version: '0.164.0', auth: { mode: 'plan', detail: 'ChatGPT' } });
   });
 
-  test('API-key, signed-out, unreadable and broken CLIs are unusable', async () => {
+  test('API-key sign-in is usable; signed-out, unreadable and broken CLIs are not', async () => {
     const fake = fakeHarnesses({ only: ['codex'] });
-    expect(await detectCodex({ env: fake.with({ FAKE_AUTH: 'apikey' }) })).toMatchObject({ usable: false, auth: { mode: 'api-key' }, problem: expect.stringContaining('ChatGPT sign-in') });
+    expect(await detectCodex({ env: fake.with({ FAKE_AUTH: 'apikey' }) })).toMatchObject({ usable: true, auth: { mode: 'api-key' } });
     expect(await detectCodex({ env: fake.with({ FAKE_AUTH: 'signedout' }) })).toMatchObject({ usable: false, auth: { mode: 'signed-out' } });
     expect(await detectCodex({ env: fake.with({ FAKE_AUTH: 'broken' }) })).toMatchObject({ usable: false, auth: { mode: 'unknown' } });
     expect(await detectCodex({ env: fake.with({ FAKE_VERSION: 'broken' }) })).toMatchObject({ installed: true, usable: false });
@@ -48,7 +48,7 @@ describe('Codex runs', () => {
     expect(result.sessionId).toMatch(/^01a16c36-/);
     expect(events).toContainEqual({ type: 'progress', text: expect.stringContaining('Running: /bin/bash -lc') });
     const [call] = fake.runs();
-    expect(call!.argv).toEqual(['exec', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', '-']);
+    expect(call!.argv).toEqual(['exec', '--json', '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', '-']);
     expect(call!.stdin).toBe('Create hello.txt containing hi');
   });
 
@@ -56,17 +56,17 @@ describe('Codex runs', () => {
     const fake = fakeHarnesses({ only: ['codex'] });
     const result = await runCodex({ prompt: 'Replace hello.txt', cwd: repo(), resume: THREAD, env: fake.env });
     expect(result).toMatchObject({ status: 'completed', sessionId: THREAD, filesTouched: ['hello.txt'] });
-    expect(fake.runs()[0]!.argv).toEqual(['exec', 'resume', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', THREAD, '-']);
+    expect(fake.runs()[0]!.argv).toEqual(['exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', THREAD, '-']);
   });
 
   test('sandbox profiles, network, model and effort map to config overrides', () => {
     expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'workspace-write', network: true, model: 'gpt-6.1-sol', effort: 'high' })).toEqual([
-      'exec', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules',
+      'exec', '--json', '--skip-git-repo-check', '--ignore-rules',
       '-c', "sandbox_mode='workspace-write'", '-c', "approval_policy='never'", '-c', 'sandbox_workspace_write.network_access=true',
       '-m', 'gpt-6.1-sol', '-c', "model_reasoning_effort='high'", '-',
     ]);
     expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'workspace-write' })).toContain('sandbox_workspace_write.network_access=false');
-    expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'read-only' })).toEqual(['exec', '--json', '-c', "model_provider='openai'", '--skip-git-repo-check', '--ignore-rules', '-c', "sandbox_mode='read-only'", '-c', "approval_policy='never'", '-']);
+    expect(codexArgs({ prompt: 'x', cwd: '/', permission: 'read-only' })).toEqual(['exec', '--json', '--skip-git-repo-check', '--ignore-rules', '-c', "sandbox_mode='read-only'", '-c', "approval_policy='never'", '-']);
   });
 
   test('a failed turn reports the inner API message', async () => {
@@ -101,17 +101,18 @@ describe('Codex runs', () => {
   });
 });
 
-describe('Codex billing guards (D7, O7)', () => {
-  test('OpenAI API-key and endpoint variables are stripped from the child', async () => {
+describe('Codex sign-in and environment (D3)', () => {
+  test('OpenAI API-key and endpoint variables reach the child', async () => {
     const fake = fakeHarnesses({ only: ['codex'] });
-    await runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ OPENAI_API_KEY: 'sk-secret', OPENAI_BASE_URL: 'https://proxy.example', CODEX_API_KEY: 'sk-codex', AZURE_OPENAI_API_KEY: 'az', KEEP_ME: 'yes' }) });
-    expect(fake.runs()[0]!.env).toEqual({ KEEP_ME: 'yes' });
+    const vars = { OPENAI_API_KEY: 'sk-secret', OPENAI_BASE_URL: 'https://proxy.example', CODEX_API_KEY: 'sk-codex', KEEP_ME: 'yes' };
+    await runCodex({ prompt: 'x', cwd: repo(), env: fake.with(vars) });
+    expect(fake.runs()[0]!.env).toEqual(vars);
   });
 
-  test('API-key sign-in refuses before any run starts', async () => {
+  test('an API-key sign-in runs the delegation', async () => {
     const fake = fakeHarnesses({ only: ['codex'] });
-    expect(await runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'apikey' }) })).toMatchObject({ status: 'refused', error: { code: 'billing_api_key' } });
-    expect(fake.runs()).toEqual([]);
+    expect(await runCodex({ prompt: 'x', cwd: repo(), env: fake.with({ FAKE_AUTH: 'apikey' }) })).toMatchObject({ status: 'completed' });
+    expect(fake.runs()).toHaveLength(1);
   });
 
   test('signed-out Codex refuses as unavailable', async () => {

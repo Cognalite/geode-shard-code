@@ -49,7 +49,6 @@ export type DelegationRecord = {
   usage?: Usage;
   rateLimits?: RateLimitReport[];
   durationMs?: number;
-  billing?: string;
   filesTouched?: string[];
   changes?: DelegationChanges & { more?: number };
 };
@@ -61,6 +60,9 @@ export type StartRequest = {
   task: string;
   title: string;
   harness?: HarnessId;
+  /** Overrides of the harness's configured model and effort for this delegation. */
+  model?: string;
+  effort?: string;
   /** A new worktree name, or the path of an existing worktree of the chat folder's repository. */
   worktree?: string;
   /** Start a fresh harness session instead of resuming this chat's previous one. */
@@ -248,6 +250,10 @@ export class DelegationService {
     catch (error) { throw new CodeError('harness_unavailable', `${error instanceof Error ? error.message : String(error)} Choose another harness or do the work yourself.`, 409); }
     if (!choice.harness) throw new CodeError('no_harness', `${choice.detail} Do the work yourself in this chat.`, 409);
     const harness = choice.harness;
+    // Explicit arguments win over the harness's configured values; empty leaves the CLI default.
+    const run = { ...runSettings(settings, harness), ...(request.model ? { model: request.model } : {}), ...(request.effort ? { effort: request.effort } : {}) };
+    const invalid = (this.options.adapters ?? ADAPTERS)[harness].validate?.({ prompt: task, cwd: request.chatFolder, ...run });
+    if (invalid) throw new CodeError('invalid_arguments', invalid.message);
     const id = newId();
     const place = await this.folder(request, settings, id, title, signal);
     const running: RunningDelegation = { id, harness, title, folder: place.folder, startedAt: now() };
@@ -258,7 +264,6 @@ export class DelegationService {
       if (root) before = await snapshot(place.folder, { signal });
       const session = request.newSession ? null : await this.kv.get(this.sessionKey(request.chatId, harness, place.folder), signal) as { sessionId?: string } | null;
       resume = session?.sessionId;
-      const run = runSettings(settings, harness);
       record = {
         id, chatId: request.chatId, harness, title, task: task.slice(0, STORED_TASK_CHARS), folder: place.folder, root,
         ...(place.worktree ? { worktree: place.worktree } : {}),
@@ -292,7 +297,7 @@ export class DelegationService {
     };
     const files = new Set<string>();
     const delegation = startDelegation(harness, {
-      prompt: task, cwd: place.folder, ...(resume ? { resume } : {}), ...runSettings(settings, harness),
+      prompt: task, cwd: place.folder, ...(resume ? { resume } : {}), ...run,
       maxResultChars: STORED_RESULT_CHARS, ...(this.options.env ? { env: this.options.env } : {}),
       onEvent: event => {
         if (event.type === 'session') record.sessionId = event.sessionId;
@@ -364,7 +369,6 @@ export class DelegationService {
       ...(withdrawn ? { error: { code: 'interrupted', message: 'Code Mode stopped (Geode restarted or the Shard was turned off) while this delegation was running.' } } : result.error ? { error: result.error } : {}),
       usage: result.usage,
       ...(result.rateLimits.length ? { rateLimits: result.rateLimits.slice(-8) } : {}),
-      ...(result.billing ? { billing: result.billing } : {}),
       filesTouched: result.filesTouched.slice(0, STORED_FILES),
     };
     delete final.progress;

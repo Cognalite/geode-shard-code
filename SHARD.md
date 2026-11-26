@@ -1,15 +1,15 @@
 ---
 format: 3
 name: Code Mode
-description: Code chats that hand coding to Claude Code, Codex or pi on your own plans, with git status, diffs and worktrees.
-version: 0.5.0
+description: Code chats that hand coding to Claude Code, Codex, Antigravity or pi with your own sign-ins, with git status, diffs and worktrees.
+version: 0.6.0
 ---
 # Code Mode
 
 Geode's Native Code Mode Shard (`code`) turns a chat into a coding harness that mostly
 orchestrates other harnesses. A code chat gets short, pi-style instructions and a focused core
-context; coding requests go straight to a coding harness (Claude Code, Codex or pi) running on
-your own plan, with your message forwarded as written, and Geode relays the result. With no harness installed, Geode
+context; coding requests go straight to a coding harness (Claude Code, Codex, Antigravity or pi)
+running with your own sign-in, with your message forwarded as written, and Geode relays the result. With no harness installed, Geode
 codes directly. Removing the Shard leaves Geode the plain chat agent.
 
 ## Code chats and the toggle
@@ -22,7 +22,8 @@ started from the composer (or a new workspace chat) carries this Shard's mark
 
 The mark is fixed for the chat's lifetime, so the toggle is hidden once a chat exists. An existing
 code chat shows a compact **Code** indicator pill and its git/delegation/usage strip above the
-composer; an ordinary chat shows nothing from Code Mode and keeps its default UI.
+composer; an ordinary chat shows nothing from Code Mode and keeps its default UI. The **Code** pill
+is a quiet button: it opens Code Mode's Shard popup on **Settings** (`openShardDetail('code', 'settings')`).
 
 Only marked chats get Code Mode's model-facing parts; an unmarked chat sees nothing from it:
 
@@ -31,15 +32,20 @@ Only marked chats get Code Mode's model-facing parts; an unmarked chat sees noth
   owner's message verbatim (`delegate` without `task`; optional `context` for facts the harness cannot
   see), ends its turn with one short line, then relays the result in a few lines and checks further only when the report
   shows a failure or the owner asks. Geode acts itself for questions, trivial edits and Geode-only
-  capabilities; an owner-named harness ("use Codex for this") wins; with no harness it codes directly.
-- **Per-turn notes** — harness availability (default, other ready harnesses, unavailable ones
-  with the reason), the git status of the chat folder when it is a repository (branch,
+  capabilities; an owner-named harness ("use Codex for this") wins, then the owner's orchestrator
+  instructions (passing `harness`, `model` and `effort` as they say); with no harness it codes directly.
+- **Per-turn notes** — harness availability (the default and other ready harnesses with their
+  version and configured model/effort or "harness default", unavailable ones with the reason, and
+  turned-off ones), the owner's **additional orchestrator instructions** when set (a quietly removable
+  fragment that reaches code chats only, so edits apply from the next turn of every code chat), the git status of the chat folder when it is a repository (branch,
   upstream ahead/behind, up to 20 changed files with line counts), and this chat's running
   delegations. Core job notes deliver terminal results once for review. Each note gets an
   equal share of the turn's state budget.
 - **Tools** (`scope: 'marked'`, so dispatch elsewhere fails with `chat_mark_required`):
   `git_status` (read-only), `worktree` (create, or clean up merged ones), `delegate`,
-  `delegation_status` (read-only) and `delegation_stop`. `delegate`, `worktree` and
+  `delegation_status` (read-only) and `delegation_stop`. `delegate` takes optional `model` and `effort`:
+  each resolves as the argument, else that harness's value in Code settings, else the CLI's own
+  default, and values the harness's adapter rejects are refused before anything starts. `delegate`, `worktree` and
   `delegation_stop` are effectful and follow the chat's permission mode; the `delegate` card
   says that once started the harness acts under its own permission rules.
 
@@ -95,14 +101,21 @@ and includes `harness`, `model`, `effort`, `sessionId` when available, `folder`,
 
 ## Harnesses
 
-Adapters are tried in the order Claude Code, Codex, pi. Each one is detected independently
-(presence, version, sign-in); a missing or broken CLI disables only its own adapter.
+Adapters are tried in the order Claude Code, Codex, Antigravity, pi. Each one is detected
+independently: it is usable when the executable is found, its version is readable and it is signed
+in. Any sign-in the CLI accepts works (a plan, OAuth or an API key). A missing or broken CLI
+disables only its own adapter.
 
 | Harness | Command | Session follow-ups | Permission profiles (first is the default) |
 |---|---|---|---|
 | Claude Code | `claude -p --output-format stream-json --verbose`, prompt on stdin | `--session-id` on start, `--resume <id>` | `bypassPermissions`, `acceptEdits`, `plan` |
 | Codex | `codex exec --json … -`, prompt on stdin | `codex exec resume --json … <thread> -` | `full` (no sandbox, no approvals), `workspace-write` (with a network toggle), `read-only` |
-| pi | `pi -p --mode json --provider openai-codex`, prompt on stdin | `--session <id>` | `unrestricted`, `read-only` (`read,grep,find,ls` tools only) |
+| Antigravity | `agy --output-format stream-json --disable-slash-commands --print=<prompt>` (prompt as an argument; briefs over 30,000 characters are refused) | `--resume <id>` | `dangerously-skip-permissions` (full access), `accept-edits` (`--mode accept-edits`), `plan` (`--mode plan`) |
+| pi | `pi -p --mode json`, prompt on stdin, with the owner's configured providers | `--session <id>` | `unrestricted`, `read-only` (`read,grep,find,ls` tools only) |
+
+Detection reads `claude auth status --json`, `codex login status`, `agy models` (whose model ids
+the Settings page offers) and `pi --list-models` (pi lists only models whose provider has
+credentials).
 
 The defaults are full permissions, the usual developer setup: the harness edits files and runs
 commands in the delegation folder without asking. Tighter profiles never wait for an answer:
@@ -112,57 +125,29 @@ are not bridged into Geode. A delegation call itself goes through the chat's Geo
 mode like any tool; once started, the harness acts under its own rules.
 
 Model and effort can be set per harness (Claude Code `--model`/`--effort`, Codex `-m` and
-`model_reasoning_effort`, pi `--model`/`--thinking`); empty keeps the CLI's own default. A binary
-path override replaces the PATH lookup.
+`model_reasoning_effort`, Antigravity `--model`/`--effort`, pi `--model`/`--thinking`; pi also
+accepts `provider/model` ids); empty keeps the CLI's own default, and a delegation can override
+both. A binary path override replaces the PATH lookup.
+
+Children inherit the owner's environment, API-key variables included; only an enclosing Claude
+Code session's markers are removed for Claude Code. Claude Code runs start clean
+(`--safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-chrome
+--disable-slash-commands`): no personal MCP servers or claude.ai connectors, Chrome, skills or
+commands. Codex passes `--ignore-rules` so execpolicy rule files do not change how a delegation
+runs. pi runs with `--offline --no-approve --no-extensions --no-skills --no-prompt-templates
+--no-themes` so a headless run never waits for extension interaction; its sessions persist in a
+private temporary directory keyed by the owner home and delegation folder.
 
 Each run reports one-line progress, the files the harness says it wrote, token usage (and the
 API-equivalent cost that Claude Code and pi report; this is an estimate, not a charge) and a
 bounded final reply. Stop kills the harness's whole process tree, including shells and servers it
 started; a finished run also reaps anything left in its process group.
 
-## Plan billing only
-
-Code Mode drives your installed CLIs with their own plan logins. These are billing-route guards,
-not spend or token caps:
-
-- **Every child environment is scrubbed.** Claude Code runs without `ANTHROPIC_API_KEY`,
-  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, the Bedrock/Vertex/Foundry switches and their
-  endpoint variables. Codex and pi run without `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
-  `CODEX_API_KEY` and the Azure OpenAI equivalents.
-- **Claude Code** uses `--setting-sources ''` for both the auth preflight and execution,
-  excluding user, project and local settings. Its stored-login pin filters user-writable routing
-  and auth helpers; the installed CLI also rejects non-Anthropic base URLs and altered OAuth
-  endpoints after settings are applied. Trusted administrator policy remains authoritative:
-  a preflight in the execution folder must report `claude.ai`, `firstParty` and no API key.
-  Cloud-provider auth is refused even when it reports `apiKeySource: "none"`. The stream must
-  independently report `apiKeySource: "none"` at init, and work before init is refused.
-  Runs start clean (`--safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-chrome
-  --disable-slash-commands`): no personal MCP servers or claude.ai connectors, Chrome, skills or
-  other customizations, so a delegation behaves and costs like Claude Code run on the task directly.
-  A `rate_limit_event` with `isUsingOverage: true` immediately stops the process tree; the
-  result includes plan-limit reset times when the CLI supplies them. These flags and guards
-  were verified against Claude Code 2.1.310.
-- **Codex** must report `Logged in using ChatGPT` from `codex login status`; API-key sign-in is
-  refused. Runs pin the built-in `openai` provider so a custom provider in `config.toml` cannot
-  route the run to API billing, and pass `--ignore-rules` so execpolicy rule files do not change how
-  a delegation runs.
-- **pi** must report ChatGPT OAuth for `openai-codex`. Code Mode exports only the existing
-  access token through `pi auth check --provider openai-codex --json --no-refresh --credentials`,
-  then checks it again in a disposable `PI_CODING_AGENT_DIR`. This directory contains no
-  model overrides, settings or refresh credential; it is deleted after the run. Consequently,
-  an owner's `models.json` cannot silently replace the ChatGPT transport with an API endpoint.
-  Runs use `--offline --no-approve --no-extensions --no-skills --no-prompt-templates --no-themes`
-  to prevent configuration discovery, extensions changing the route or a headless run waiting
-  for extension interaction. Provider-prefixed models are refused. Sessions persist separately
-  in a private temporary directory keyed by the owner home and delegation folder; host cleanup
-  of temporary files can remove those sessions. An expired access token requires signing in
-  through pi again; Code Mode never refreshes or rewrites the owner's OAuth credentials.
-  This isolation was verified against pi 0.85.1.
-
 Plan usage comes from each harness's own reports: Claude Code's `rate_limit_event`
-(five-hour and seven-day utilisation), and Codex's `account/rateLimits/read` through
-`codex app-server`. Stop also cancels this post-run collection and its process tree.
-pi reports no plan windows.
+(five-hour and seven-day utilisation, including whether a window is in overage), and Codex's
+`account/rateLimits/read` through `codex app-server`. They are recorded and shown, never used to
+stop a run; the `stopped` status appears only on records from older versions. Stop also cancels
+the post-run usage collection and its process tree. Antigravity and pi report no plan windows.
 
 ## Git
 
@@ -190,15 +175,25 @@ unattributed, and later edits to a recorded file are marked as changed since.
 
 ## Settings
 
-**Shards → Code Mode → Settings → Code** is a component section that joins the Settings
-Save/Discard flow. Per harness: detected status and version, use for delegations, permission
-profile, Codex network access (for its write-in-the-folder sandbox), model, effort and executable
-override; the default harness (Automatic, None or a harness); worktrees (by default — off,
-location, branch prefix, automatic cleanup of merged worktrees); which indicators show; and plan
-usage per harness. `Check again` re-runs detection.
+**Shards → Code Mode → Settings** (also one click from a code chat's **Code** pill) shows the
+Shard's `code` component section inside the Shard popup and joins its Save/Discard flow:
 
-Values live in this Shard's state behind `GET`/`PUT /settings/code` (full validation, field
-errors). Geode's settings revision header covers only schema sections and forwards no custom
+- **Harnesses** — a two-pane card: a rail lists Claude Code, Codex, Antigravity and pi with a
+  status dot and state (`Ready · <version>`, `Off`, `Not signed in`, `Not installed`); the
+  selected harness's pane shows its version and sign-in, an enable switch (only while it is
+  usable; otherwise a notice says what is needed), **Preferred model** (`Harness default`, the
+  models `agy models` lists plus `Custom model ID…`, or a free model id), **Effort**,
+  **Permissions** (plus Codex's sandbox network switch for `workspace-write`), **Executable**
+  override and that harness's plan usage meters when reported. `Check again` re-runs detection.
+  The rail is a keyboard tab list and stacks above the pane in a narrow popup.
+- **Orchestrator** — the default harness (Automatic: the first enabled, ready harness in order;
+  None — Geode codes directly; or an enabled harness) and **Additional instructions** (up to
+  8,000 characters) that guide which harness, model and effort Geode picks.
+- **Worktrees** — by default (off), location, branch prefix, automatic cleanup of merged worktrees.
+- **Composer indicators** — which indicators show in code chats.
+
+Values live in this Shard's state behind `GET`/`PUT /settings/code` (full validation with exact
+keys, field errors). Geode's settings revision header covers only schema sections and forwards no custom
 request headers, so the route carries the same protocol itself: a GET answers with
 `x-code-settings-revision`, a PUT with `?base=<revision>` is refused with `409
 shard_settings_changed` when the stored values changed since. Revision comparison and persistence
@@ -214,19 +209,20 @@ manifest or lockfile is needed. Use Bun >=1.4.2 and a built Geode checkout:
 GEODE_CHECKOUT=/path/to/geode bun run test
 ```
 
-`test.ts` runs the Bun suites in `tests/`. Fake `claude`, `codex` and `pi` scripts
+`test.ts` runs the Bun suites in `tests/`. Fake `claude`, `codex`, `agy` and `pi` scripts
 (`tests/fakes/`) replay real event streams recorded from tiny live runs (`tests/fixtures/`,
-scrubbed) to cover detection, start/resume, progress, bounded results, usage, cancellation of
-the process tree, broken-CLI isolation and every billing guard. Git tests use throwaway
+scrubbed) to cover detection and sign-in states, start/resume, progress, bounded results, usage,
+option validation, cancellation of the process tree and broken-CLI isolation. Git tests use throwaway
 repositories and a local bare remote. `tests/delegations.test.ts` and `tests/routes.test.ts`
 cover the delegation service, tools, notes and owner routes. `tests/journey.test.ts` starts the
 checkout's real server with this repository's committed HEAD as a Native Shard (fake CLIs as
 binary overrides) and drives marks, scoped prompt/tools/notes, delegation → attribution →
-commit → push, job review/wake/recovery, Stop, settings revisions and the WebKit UI (needs Playwright WebKit;
-set `CODE_MODE_SCREENS=<folder>` to keep its screenshots).
+commit → push, job review/wake/recovery, Stop, settings revisions and the UI in the checkout's
+browser engine, including the Settings popup (set `CODE_MODE_SCREENS=<folder>` to keep its
+light/dark, desktop/390 px screenshots).
 
-`bun scripts/live-smoke.ts [claude] [codex] [pi]` makes one tiny real run per installed harness
-on your plans in a throwaway repository (one trivial task per harness). It is opt-in and not part
+`bun scripts/live-smoke.ts [claude] [codex] [agy] [pi]` makes one tiny real run per installed
+harness with your sign-ins in a throwaway repository (one trivial task per harness). It is opt-in and not part
 of the suite.
 
 For the standalone gate, run `bun "$GEODE_CHECKOUT/dist/sdk/check.js" .` here; the id `code` is

@@ -1,7 +1,7 @@
 // Route payloads as the UI reads them (shapes defined by `server/routes.ts`).
 import type { ChangedFile } from '../server/git/service';
 import type { Worktree } from '../server/git/worktrees';
-import type { Detection, HarnessId, RateLimitReport, Usage } from '../server/harness/types';
+import { HARNESS_IDS, HARNESS_NAMES, type Detection, type HarnessId, type RateLimitReport, type Usage } from '../server/harness/types';
 import type { CodeSettings } from '../server/settings';
 
 export type { CodeSettings, Detection, HarnessId, RateLimitReport, Worktree };
@@ -25,5 +25,6 @@ export type HarnessView = {
   running: number;
 };
 
-export const HARNESS_LABELS: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', pi: 'pi' };
-export const HARNESS_ORDER: HarnessId[] = ['claude', 'codex', 'pi'];
+// Shared with the server so a new harness reaches every list (order: Claude Code, Codex, Antigravity, pi).
+export const HARNESS_LABELS: Record<HarnessId, string> = HARNESS_NAMES;
+export const HARNESS_ORDER: readonly HarnessId[] = HARNESS_IDS;

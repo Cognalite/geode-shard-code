@@ -20,6 +20,8 @@ export async function codeContext(input: ContextInput, deps: ContextDeps, signal
   const fragments: ContextFragment[] = [];
   const current = await deps.harnesses.peek(settings);
   fragments.push({ id: 'harnesses', label: 'Code Mode: harnesses', text: current ? harnessNote(settings, current.detections) : 'Harness availability is still being checked; delegate reports it if none is available.' });
+  // Per turn rather than in the static prompt, so edits reach open chats without changing their fixed prefix.
+  if (settings.instructions) fragments.push({ id: 'orchestrator-instructions', label: 'Code Mode: orchestrator instructions', text: `The owner's orchestrator instructions:\n${settings.instructions}`, quietRemoval: true });
   const folder = input.chat.folder;
   if (folder && await repositoryRoot(folder, { signal }).catch(() => null)) {
     fragments.push({ id: 'git', label: 'Code Mode: git status', text: gitStatusNote(await status(folder, { signal })) });

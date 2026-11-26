@@ -1,7 +1,7 @@
 // The composer wrap: a centered Chat / Code pill toggle below the composer on new chats, and a
 // compact Code indicator with git, delegation and usage chips above the composer on code chats.
 import { forwardRef, useMemo, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import { Popover, Spinner, useConnection, useCurrentChat, useServer } from '@geode/ui';
+import { Popover, Spinner, openShardDetail, useConnection, useCurrentChat, useServer } from '@geode/ui';
 import { BranchPanel, DelegationsPanel, UsagePanel, usageHeadline } from './panels';
 import { BranchIcon, CodeIcon, DiffIcon, GaugeIcon, HarnessIcon } from './icons';
 import { chooseView, openPanel, useCodeState, usePanel, useRouteCall, useShared, useThrottled, type View } from './store';
@@ -69,10 +69,10 @@ export default function CodeBar() {
   const codeChat = !!(state.shardId && chat.marks?.includes(state.shardId));
   if (!codeChat) return null;
   return <div className="code-mode-bar" data-mode="code" role="toolbar" aria-label="Code Mode">
-    <span className="code-mode-pill" title={`This chat started in ${state.label} mode`}>
+    <button type="button" className="code-mode-pill" title="Code Mode settings"aria-label={`${state.label}: open Code Mode settings`} onClick={() => openShardDetail(state.shardId ?? 'code', 'settings')}>
       <CodeIcon />
       <span>{state.label}</span>
-    </span>
+    </button>
     <Indicators chatId={chat.id} />
     {state.error && <span role="alert" className="code-mode-error">{state.error}</span>}
   </div>;

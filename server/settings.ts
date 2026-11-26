@@ -15,9 +15,11 @@ export type HarnessSettings = {
 };
 
 export type CodeSettings = {
-  /** `auto`: the first enabled, usable harness in the order Claude Code, Codex, pi. `none`: Geode codes directly. */
+  /** `auto`: the first enabled, usable harness in the order Claude Code, Codex, Antigravity, pi. `none`: Geode codes directly. */
   defaultHarness: 'auto' | 'none' | HarnessId;
-  harnesses: { claude: HarnessSettings; codex: HarnessSettings & { network: boolean }; pi: HarnessSettings };
+  /** Owner guidance for routing delegations (harness, model, effort), given to code chats each turn; '' for none. */
+  instructions: string;
+  harnesses: { claude: HarnessSettings; codex: HarnessSettings & { network: boolean }; agy: HarnessSettings; pi: HarnessSettings };
   worktrees: {
     /** Start delegations in a new worktree unless asked otherwise. */
     byDefault: boolean;
@@ -35,7 +37,8 @@ const harness = (id: HarnessId): HarnessSettings => ({ enabled: true, binaryPath
 export function defaultSettings(): CodeSettings {
   return {
     defaultHarness: 'auto',
-    harnesses: { claude: harness('claude'), codex: { ...harness('codex'), network: true }, pi: harness('pi') },
+    instructions: '',
+    harnesses: { claude: harness('claude'), codex: { ...harness('codex'), network: true }, agy: harness('agy'), pi: harness('pi') },
     worktrees: { byDefault: false, location: '', branchPrefix: 'geode/', autoCleanup: false },
     indicators: { branch: true, changes: true, delegations: true, usage: true },
   };
@@ -46,6 +49,7 @@ export type Validation = { ok: true; value: CodeSettings } | { ok: false; errors
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const MODEL = /^[\w.:\-[\]/]{1,200}$/;
+export const MAX_INSTRUCTIONS_CHARS = 8_000;
 // Allowed in a branch-name prefix: git ref characters without spaces, `..`, `@{`, or a leading `-`/`/`.
 const PREFIX = /^(?![-/])(?!.*\.\.)(?!.*@\{)(?!.*\/\/)[\w./-]{0,64}$/;
 
@@ -58,8 +62,9 @@ export function validateSettings(input: unknown): Validation {
   };
   const bool = (value: unknown, path: string) => { if (typeof value !== 'boolean') errors[path] = 'Choose on or off.'; };
   if (!object(input)) return { ok: false, errors: { '': 'Settings must be an object.' } };
-  keys(input, ['defaultHarness', 'harnesses', 'worktrees', 'indicators'], '');
+  keys(input, ['defaultHarness', 'instructions', 'harnesses', 'worktrees', 'indicators'], '');
   if (!['auto', 'none', ...HARNESS_IDS].includes(input.defaultHarness as string)) errors.defaultHarness = 'Choose Automatic, None or an installed harness.';
+  if (typeof input.instructions !== 'string' || input.instructions.length > MAX_INSTRUCTIONS_CHARS) errors.instructions = `Keep the instructions to at most ${MAX_INSTRUCTIONS_CHARS.toLocaleString('en-US')} characters.`;
   if (object(input.harnesses)) {
     keys(input.harnesses, [...HARNESS_IDS], 'harnesses.');
     for (const id of HARNESS_IDS) {
@@ -72,7 +77,6 @@ export function validateSettings(input: unknown): Validation {
       if (typeof value.model !== 'string' || (value.model !== '' && !MODEL.test(value.model))) errors[`${path}model`] = 'Enter a model name without spaces, or leave it empty for the default.';
       if (typeof value.effort !== 'string' || (value.effort !== '' && !(EFFORTS[id] as readonly string[]).includes(value.effort))) errors[`${path}effort`] = `Choose one of ${EFFORTS[id].join(', ')}, or the default.`;
       if (!(PERMISSION_PROFILES[id] as readonly string[]).includes(value.permission as string)) errors[`${path}permission`] = `Choose one of ${PERMISSION_PROFILES[id].join(', ')}.`;
-      if (id === 'pi' && typeof value.model === 'string' && value.model.includes('/')) errors[`${path}model`] = 'pi always uses ChatGPT sign-in; enter the model without a provider prefix.';
     }
     const chosen = input.defaultHarness as string;
     if ((HARNESS_IDS as readonly string[]).includes(chosen) && object(input.harnesses[chosen]) && (input.harnesses[chosen] as Record<string, unknown>).enabled === false) {
@@ -93,6 +97,7 @@ export function validateSettings(input: unknown): Validation {
   } else errors.indicators = 'Required.';
   if (Object.keys(errors).length) return { ok: false, errors };
   const value = structuredClone(input) as CodeSettings;
+  value.instructions = value.instructions.trim();
   for (const id of HARNESS_IDS) value.harnesses[id].binaryPath = value.harnesses[id].binaryPath.trim();
   value.worktrees.location = value.worktrees.location.trim();
   return { ok: true, value };
@@ -147,7 +152,7 @@ export function chooseHarness(settings: CodeSettings, detections: Partial<Record
   if (settings.defaultHarness !== 'auto' && usable(settings.defaultHarness)) return { harness: settings.defaultHarness, reason: 'default' };
   const first = HARNESS_IDS.find(usable);
   if (first) return { harness: first, reason: 'automatic' };
-  return { harness: null, reason: 'none-available', detail: 'No coding harness is installed and signed in with a plan; Geode codes directly.' };
+  return { harness: null, reason: 'none-available', detail: 'No coding harness is installed and signed in; Geode codes directly.' };
 }
 
 /** Adapter options from a harness's settings. */

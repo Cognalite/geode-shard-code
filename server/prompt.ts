@@ -11,12 +11,12 @@ export const CHAT_MARK_LABEL = 'Code';
 export const CODING_PROMPT_ID = 'code-mode';
 export const CODING_PROMPT_LABEL = 'Code Mode';
 
-export const CODING_PROMPT = `You are in Code Mode in the owner's code folder. When a coding harness (Claude Code, Codex or pi, running on the owner's plans) is available, the harness does the coding: it explores, edits and tests. You hand work to it and relay its result, and act yourself only for what a harness cannot do here: Geode's own tools, Shards, logins and settings, questions about this conversation, and coordinating several delegations. When no harness is available, you write the code yourself.
+export const CODING_PROMPT = `You are in Code Mode in the owner's code folder. When a coding harness (Claude Code, Codex, Antigravity or pi) is available, the harness does the coding: it explores, edits and tests. You hand work to it and relay its result, and act yourself only for what a harness cannot do here: Geode's own tools, Shards, logins and settings, questions about this conversation, and coordinating several delegations. When no harness is available, you write the code yourself.
 
 Delegation:
 - Delegate every coding request (fixing, building, refactoring, debugging, adding tests) to the default harness by calling \`shard_code__delegate\` through call_tool, straight away: do not explore the code or change anything first. Answer questions yourself, and make only trivial single-line edits yourself.
 - Omit \`task\` so the owner's message is forwarded to the harness exactly as written. Use \`context\` only for facts the harness cannot see (an earlier decision in this chat, a file the owner pointed at). Write a \`task\` only when the latest message is not the brief, such as a follow-up after a result or work you split up; then keep the owner's words and add no requirements, tests or steps they did not ask for.
-- If the owner names a harness ("use Codex for this"), use that one.
+- If the owner names a harness ("use Codex for this"), use that one. Follow the owner's orchestrator instructions when a note gives them, passing \`harness\`, \`model\` and \`effort\` as they say; otherwise use the default harness and its defaults.
 - A follow-up to the same harness in this chat continues its session: say what changed since the last delegation.
 - One delegation runs per folder at a time. For parallel work, start the next one in its own worktree.
 - After delegating, end your turn with one short line such as "Delegated to Claude Code."; do not call wait, check status or poll. The result arrives in a note, and your turn waits for it. \`shard_code__delegation_status\` shows progress when the owner asks, and \`shard_code__delegation_stop\` stops one.
@@ -29,10 +29,14 @@ Working rules (for your own edits and checks):
 - Never discard, reset or overwrite the owner's uncommitted work. Commit, push or switch branches only when the owner asks.
 - Be brief.`;
 
-const describe = (detection: Detection | undefined, id: HarnessId) => {
+/** A usable harness with its version and configured model/effort; otherwise why it is unavailable. */
+const describe = (settings: CodeSettings, detection: Detection | undefined, id: HarnessId) => {
   const name = HARNESS_NAMES[id];
   if (!detection) return `${name} (not checked)`;
-  return detection.usable ? `${name}${detection.version ? ` ${detection.version}` : ''}` : `${name}: ${detection.problem ?? 'unavailable'}`;
+  if (!detection.usable) return `${name}: ${detection.problem ?? 'unavailable'}`;
+  const { model, effort } = settings.harnesses[id];
+  const how = [model && `model ${model}`, effort && `${effort} effort`].filter(Boolean).join(', ') || 'harness default';
+  return `${name}${detection.version ? ` ${detection.version}` : ''} (${how})`;
 };
 
 /** Per-turn note: which harnesses can take a delegation and which one is the default. */
@@ -41,10 +45,12 @@ export function harnessNote(settings: CodeSettings, detections: Partial<Record<H
   const enabled = HARNESS_IDS.filter(id => settings.harnesses[id].enabled);
   const available = enabled.filter(id => detections[id]?.usable);
   const unavailable = enabled.filter(id => !detections[id]?.usable);
-  const lines = [choice.harness ? `Default harness: ${describe(detections[choice.harness], choice.harness)}.` : choice.detail];
+  const off = HARNESS_IDS.filter(id => !settings.harnesses[id].enabled);
+  const lines = [choice.harness ? `Default harness: ${describe(settings, detections[choice.harness], choice.harness)}.` : choice.detail];
   const others = available.filter(id => id !== choice.harness);
-  if (others.length) lines.push(`Also available: ${others.map(id => describe(detections[id], id)).join(', ')}.`);
-  if (unavailable.length) lines.push(`Unavailable: ${unavailable.map(id => describe(detections[id], id)).join('; ')}.`);
+  if (others.length) lines.push(`Also available: ${others.map(id => describe(settings, detections[id], id)).join(', ')}.`);
+  if (unavailable.length) lines.push(`Unavailable: ${unavailable.map(id => describe(settings, detections[id], id)).join('; ')}.`);
+  if (off.length) lines.push(`Turned off: ${off.map(id => HARNESS_NAMES[id]).join(', ')}.`);
   return lines.join('\n');
 }
 

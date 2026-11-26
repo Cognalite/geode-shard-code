@@ -46,7 +46,7 @@ export function writeFakeExecutable(dir: string, name: string, script: string, h
   return path;
 }
 
-/** Minimal system PATH that excludes any user-installed claude/codex/pi while keeping OS tools (cmd.exe, git). */
+/** Minimal system PATH that excludes any user-installed claude/codex/agy/pi while keeping OS tools (cmd.exe, git). */
 export function systemPath(): string {
   if (!isWindows) return '/usr/bin:/bin';
   const dirs = new Set<string>();
@@ -60,11 +60,11 @@ export function systemPath(): string {
 
 export type LogEntry = { harness: string; argv: string[]; stdin?: string; env?: Record<string, string>; cwd?: string; pid?: number; appServer?: boolean };
 
-/** A bin folder with fake `claude`, `codex` and `pi` wrappers plus the env to run them. */
+/** A bin folder with fake `claude`, `codex`, `agy` and `pi` wrappers plus the env to run them. */
 export function fakeHarnesses(options: { only?: HarnessId[]; vars?: Record<string, string> } = {}) {
   const bin = tempDir('code-mode-bin-');
   const log = join(bin, 'calls.jsonl');
-  for (const harness of options.only ?? ['claude', 'codex', 'pi'] as const) writeFakeExecutable(bin, harness, FAKE, harness);
+  for (const harness of options.only ?? ['claude', 'codex', 'agy', 'pi'] as const) writeFakeExecutable(bin, harness, FAKE, harness);
   const base: Record<string, string> = {
     PATH: `${bin}${delimiter}${systemPath()}`,
     HOME: bin,

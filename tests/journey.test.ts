@@ -23,7 +23,7 @@ afterAll(async () => { await geode?.stop(); cleanupTemps(); });
 /** Fake CLIs as absolute binary overrides; `vars` are baked into the wrappers. */
 function wrappers(vars: Record<string, string>) {
   bin ??= tempDir('code-mode-journey-bin-');
-  for (const harness of ['claude', 'codex', 'pi']) writeFakeExecutable(bin, harness, FAKE, harness, vars);
+  for (const harness of ['claude', 'codex', 'agy', 'pi']) writeFakeExecutable(bin, harness, FAKE, harness, vars);
 }
 
 async function route<T = any>(path: string, init?: RequestInit & { json?: unknown }, fixture: ServerFixture = geode): Promise<{ status: number; body: T; headers: Headers }> {
@@ -126,7 +126,7 @@ beforeAll(async () => {
   wrappers({ FAKE_WRITE: 'hello.txt=hi\\n' });
   geode = await startGeode({ shards: [{ path: ROOT, trust: 'native' }] });
   const settings = defaultSettings();
-  for (const id of ['claude', 'codex', 'pi'] as const) settings.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
+  for (const id of ['claude', 'codex', 'agy', 'pi'] as const) settings.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
   expect((await route('/settings/code', { method: 'PUT', json: settings })).status).toBe(200);
   project = repo({ 'README.md': '# Demo\n', 'src/app.ts': 'export const answer = 42;\n' });
 }, 180_000);
@@ -312,7 +312,7 @@ describe('delegation and git flows through the real server', () => {
 
 
 describe('the Code Mode interface in WebKit', () => {
-  const screens = process.env.CODE_MODE_SCREENS ?? '/home/zones/src/geodedev/Geode-wt/cm-screens/native-jobs/';
+  const screens = process.env.CODE_MODE_SCREENS ?? join(tempDir('code-mode-screens-'), 'screens');
   mkdirSync(screens, { recursive: true });
   const shot = async (page: Page, name: string, locator?: ReturnType<Page['locator']>) => {
     await page.waitForTimeout(150);
@@ -442,7 +442,7 @@ describe('the Code Mode interface in WebKit', () => {
     // A code chat with a delegation's changes and an owner edit.
     wrappers({ FAKE_WRITE: 'src/parser.ts=export function parse(text: string) { return text.trim() }\\n;docs/notes.md=# Parser notes\\n\\nTrim input before parsing.\\n' });
     const settings = (await route('/settings/code')).body;
-    for (const id of ['claude', 'codex', 'pi']) settings.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
+    for (const id of ['claude', 'codex', 'agy', 'pi']) settings.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
     expect((await route('/settings/code', { method: 'PUT', json: settings })).status).toBe(200);
     const chatId = await createChat('Parser cleanup', project, ['code']);
     const callId = crypto.randomUUID();
@@ -552,24 +552,120 @@ describe('the Code Mode interface in WebKit', () => {
     await theme(page, 'dark');
   }, 240_000);
 
-  test('the Code settings page shows harness status, saves through Settings and keeps drafts on conflicts', async () => {
+  /** Dark and light at desktop and 390 px; `target` is scrolled into view first. Leaves dark at 1440×900. */
+  const shotMatrix = async (page: Page, name: string, target?: () => ReturnType<Page['locator']>) => {
+    for (const color of ['dark', 'light'] as const) {
+      await theme(page, color);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await target?.().scrollIntoViewIfNeeded();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await shot(page, `${name}-${color}-${width}`);
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await theme(page, 'dark');
+  };
+
+  test('the Code pill opens Code settings in the Shard popup: harness rail and detail, orchestrator instructions, Save/Discard and conflicts', async () => {
+    // pi signed out; Antigravity ready with the models `agy models` lists; Claude Code and Codex ready.
+    const signedOut = tempDir('code-mode-pi-signed-out-');
+    writeFakeExecutable(signedOut, 'pi', FAKE, 'pi', { FAKE_AUTH: 'signedout' });
+    const initial = (await route('/settings/code')).body;
+    initial.harnesses.pi.binaryPath = fakeExecutablePath(signedOut, 'pi');
+    expect((await route('/settings/code', { method: 'PUT', json: initial })).status).toBe(200);
+    const chatId = await createChat('Settings shortcut', project, ['code']);
     const page = await geode.render({ viewport: { width: 1440, height: 900 } });
-    await page.locator('[data-nav="shards"]').click();
-    await page.getByRole('tab', { name: 'Installed', exact: true }).click();
-    await page.getByRole('list', { name: 'Installed Shards' }).getByRole('button', { name: 'Code Mode', exact: true }).click();
+    const bar = page.getByRole('toolbar', { name: 'Code Mode' });
     const panel = page.locator('[data-shard-detail="code"]');
-    await panel.getByRole('tab', { name: 'Settings', exact: true }).click();
     const settings = panel.locator('[data-shard-section="settings"]');
-    await settings.getByText(/Ready · 2\.1\.310/).first().waitFor();
-    await shot(page, 'settings-dark');
-    await settings.getByText('Full access · default model · default effort').click();
-    await settings.getByLabel('Permissions').first().waitFor();
-    await shot(page, 'settings-harness-options-dark');
+    const rail = settings.getByRole('tablist', { name: 'Harnesses' });
+    const tab = (name: string) => rail.getByRole('tab', { name: new RegExp(`^${name}`) });
+    const detail = settings.getByRole('tabpanel');
+    const openSettings = async () => {
+      await page.locator(`[data-chat-id="${chatId}"]`).first().click();
+      await bar.getByRole('button', { name: 'Code: open Code Mode settings' }).click();
+      await panel.waitFor();
+      expect(await panel.getByRole('tab', { name: 'Settings', exact: true }).getAttribute('aria-selected')).toBe('true');
+      await tab('Claude Code').getByText('Ready · 2.1.310').waitFor();
+    };
+    const instructions = settings.getByLabel('Additional instructions');
+
+    // D2: the Code pill in an existing code chat opens the popup on Settings.
+    await openSettings();
+    expect(await rail.getByRole('tab').allTextContents()).toEqual(['Claude CodeReady · 2.1.310', 'CodexReady · 0.164.0', 'AntigravityReady · 1.5.16', 'piNot signed in']);
+    expect(await tab('Claude Code').getAttribute('aria-selected')).toBe('true');
+    await detail.getByRole('heading', { name: 'Claude Code' }).waitFor();
+    await detail.getByText(/^Version 2\.1\.310 · /).waitFor();
+    // Without discovered models, the model is a free text field whose empty state is the harness default.
+    expect(await detail.getByLabel('Preferred model').getAttribute('placeholder')).toBe('Harness default');
+    await shotMatrix(page, 'settings-claude', () => settings.locator('#code-harnesses'));
+
+    // A usable harness can be turned off; the rail says so.
+    await detail.getByRole('switch', { name: 'Use Claude Code' }).click();
+    await tab('Claude Code').getByText('Off', { exact: true }).waitFor();
+    await detail.getByRole('switch', { name: 'Use Claude Code' }).click();
+
+    // Antigravity: discovered models, Harness default and a custom id.
+    await tab('Antigravity').click();
+    await detail.getByRole('heading', { name: 'Antigravity' }).waitFor();
+    const model = detail.getByLabel('Preferred model', { exact: true });
+    expect(await model.locator('option').allTextContents()).toEqual(['Harness default', 'gemini-4-neon-high', 'claude-opus-5-5-low', 'Custom model ID…']);
+    expect(await model.inputValue()).toBe('');
+    expect(await detail.getByLabel('Effort').locator('option').allTextContents()).toEqual(['Default', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+    expect(await detail.getByLabel('Permissions').locator('option').allTextContents()).toEqual(['Full access (default)', 'Accept edits only', 'Plan only, no edits']);
+    await model.selectOption('claude-opus-5-5-low');
+    await shotMatrix(page, 'settings-antigravity', () => settings.locator('#code-harnesses'));
+
+    // The rail is keyboard operable; pi is not signed in, so it has no switch and says what is needed.
+    await tab('Antigravity').focus();
+    await page.keyboard.press('ArrowDown');
+    expect(await tab('pi').getAttribute('aria-selected')).toBe('true');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('code-harness-tab-pi');
+    await detail.getByRole('status', { name: 'Not signed in' }).getByText('pi has no signed-in provider. Run `pi` and use /login.').waitFor();
+    expect(await detail.getByRole('switch').count()).toBe(0);
+    await shotMatrix(page, 'settings-pi-not-signed-in', () => settings.locator('#code-harnesses'));
+    await tab('pi').focus();
+    await page.keyboard.press('Home');
+    expect(await tab('Claude Code').getAttribute('aria-selected')).toBe('true');
+
+    // Codex shows its sandbox network switch only for the write-in-the-folder sandbox.
+    await tab('Codex').click();
+    expect(await detail.getByRole('switch', { name: 'Codex network access' }).count()).toBe(0);
+    await detail.getByLabel('Permissions').selectOption('workspace-write');
+    await detail.getByRole('switch', { name: 'Codex network access' }).waitFor();
+
+    // A custom Antigravity model id, the orchestrator and worktree settings save together.
+    await tab('Antigravity').click();
+    await model.selectOption({ label: 'Custom model ID…' });
+    await detail.getByLabel('Antigravity custom model ID').fill('gemini-5-pro');
     await settings.getByLabel('Default harness').selectOption('codex');
+    const text = 'Use Codex with gpt-6-astra for major tasks, and Claude Code with opus-5.5 for minor tasks.';
+    await instructions.fill(text);
     await settings.getByRole('switch', { name: 'Worktree by default' }).click();
     await settings.getByLabel('Branch prefix').fill('agents/');
+    await shotMatrix(page, 'settings-orchestrator', () => settings.locator('#code-orchestrator'));
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
-    await until(() => route('/settings/code'), value => value.body.defaultHarness === 'codex' && value.body.worktrees.byDefault && value.body.worktrees.branchPrefix === 'agents/', 'saved settings');
+    const saved = await until(() => route('/settings/code'), value => value.body.defaultHarness === 'codex' && value.body.worktrees.byDefault && value.body.worktrees.branchPrefix === 'agents/', 'saved settings');
+    expect(saved.body).toMatchObject({ instructions: text, harnesses: { agy: { model: 'gemini-5-pro' }, codex: { permission: 'workspace-write' } } });
+
+    // The values survive a reload.
+    await page.reload();
+    await openSettings();
+    expect(await instructions.inputValue()).toBe(text);
+    await tab('Antigravity').click();
+    expect(await detail.getByLabel('Preferred model', { exact: true }).inputValue()).toBe('(custom)');
+    expect(await detail.getByLabel('Antigravity custom model ID').inputValue()).toBe('gemini-5-pro');
+
+    // Over-long instructions come back as the server's field error, unsaved.
+    await instructions.fill('x'.repeat(8_001));
+    await settings.getByText('8,001 / 8,000').waitFor();
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
+    await settings.getByText('Keep the instructions to at most 8,000 characters.').first().waitFor();
+    expect((await route('/settings/code')).body.instructions).toBe(text);
+    await settings.getByRole('button', { name: 'Discard', exact: true }).click();
+    expect(await instructions.inputValue()).toBe(text);
+
     // A save elsewhere while a draft is open: the draft stays and offers Reload instead of overwriting.
     await settings.getByLabel('Branch prefix').fill('mine/');
     const stored = (await route('/settings/code')).body;
@@ -588,14 +684,36 @@ describe('the Code Mode interface in WebKit', () => {
     await settings.getByText('Enter an absolute folder, or leave it empty to place worktrees beside the repository.').first().waitFor();
     expect((await route('/settings/code')).body.worktrees.location).toBe('');
     await settings.getByRole('button', { name: 'Discard', exact: true }).click();
-    await theme(page, 'light');
-    await shot(page, 'settings-light');
-    await page.mouse.wheel(0, 1200);
-    await shot(page, 'settings-light-lower');
-    await theme(page, 'dark');
-    await page.mouse.wheel(0, 1200);
-    await shot(page, 'settings-dark-lower');
-  }, 120_000);
+
+    // A missing executable override reads as Not installed, with what to do.
+    await tab('pi').click();
+    await detail.getByLabel('Executable').fill(join(signedOut, 'missing', 'pi.exe'));
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
+    await tab('pi').getByText('Not installed').waitFor();
+    await detail.getByRole('status', { name: 'Not installed' }).getByText(/Install it, or set its executable path below\./).waitFor();
+
+    // A narrow popup stacks the rail above the detail without horizontal scrolling.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await tab('pi').scrollIntoViewIfNeeded();
+    const railBox = (await rail.boundingBox())!, detailBox = (await detail.boundingBox())!;
+    expect(detailBox.y).toBeGreaterThanOrEqual(railBox.y + railBox.height - 1);
+    expect(await panel.locator('.km-panel-body').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // The chat side: New Chat toggle and the code chat bar in both themes and widths.
+    await panel.getByRole('button', { name: 'Close details' }).click();
+    await panel.waitFor({ state: 'detached' });
+    await page.getByTestId('new-chat').click();
+    await bar.getByRole('group', { name: 'Chat mode' }).getByRole('button', { name: 'Code', exact: true }).click();
+    await shotMatrix(page, 'new-chat-toggle');
+    await page.locator(`[data-chat-id="${chatId}"]`).first().click();
+    await bar.getByRole('button', { name: 'Code: open Code Mode settings' }).waitFor();
+    await shotMatrix(page, 'code-chat-bar');
+
+    const restore = (await route('/settings/code')).body;
+    for (const id of ['claude', 'codex', 'agy', 'pi'] as const) restore.harnesses[id].binaryPath = fakeExecutablePath(bin, id);
+    expect((await route('/settings/code', { method: 'PUT', json: { ...restore, defaultHarness: 'auto' } })).status).toBe(200);
+  }, 300_000);
 });
 
 /** The SDK fixture deletes its home on stop; this child keeps one home across real process exits. */

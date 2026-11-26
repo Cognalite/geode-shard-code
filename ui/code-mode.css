@@ -23,7 +23,7 @@
 .code-mode-option[data-option="code"][aria-pressed="true"] {
   background: var(--selected-surface); border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); color: var(--accent-deep);
 }
-.code-mode-option:focus-visible, .code-mode-chip:focus-visible, .code-mode-file:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.code-mode-option:focus-visible, .code-mode-pill:focus-visible, .code-mode-chip:focus-visible, .code-mode-file:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .code-mode-option:disabled { cursor: default; opacity: .55; }
 
 .code-mode-bar {
@@ -38,8 +38,9 @@
   border-radius: 999px;
   background: var(--selected-surface); color: var(--accent-deep);
   font-size: calc(11.5px * var(--font-scale, 1)); font-weight: 550; letter-spacing: -.005em;
-  user-select: none;
+  font-family: inherit; cursor: pointer; user-select: none; transition: background-color .16s, border-color .16s;
 }
+.code-mode-pill:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--selected-surface)); }
 .code-mode-pill svg { flex: none; width: 13px; height: 13px; }
 .code-mode-error { color: var(--danger); font-size: calc(12px * var(--font-scale, 1)); }
 
@@ -147,14 +148,51 @@
   .code-mode-job-meta > span:first-child { display: none; }
 }
 
-/* Settings */
+/* Settings: a harness rail beside the selected harness's options, stacked on narrow popups. */
 .code-mode-settings { display: grid; gap: 4px; }
-.code-mode-harness-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.code-mode-harness-options { margin: 2px 0 6px; }
-.code-mode-harness-options > summary { width: max-content; padding: 4px 0; color: var(--secondary); font-size: calc(13px * var(--font-scale, 1)); cursor: pointer; }
-.code-mode-harness-options > summary:hover { color: var(--ink); }
-.code-mode-harness-options > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.code-mode-settings .code-mode-usage { max-width: 560px; }
+.code-mode-harnesses { display: grid; grid-template-columns: 224px minmax(0, 1fr); margin: 12px 0 4px; border: 1px solid var(--line); border-radius: var(--radius-surface); background: var(--surface); overflow: hidden; }
+[data-settings-scope] .settings-panel-body > .code-mode-harnesses:first-child { border-top: 1px solid var(--line); }
+.code-mode-rail { display: grid; align-content: start; gap: 2px; padding: 8px; border-inline-end: 1px solid var(--divider); background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.code-mode-rail-item {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 7px 10px;
+  border: 0; border-radius: var(--radius-control); background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+  box-shadow: inset 2px 0 0 transparent; transition: background-color .15s, box-shadow .15s;
+}
+.code-mode-rail-item:hover { background: var(--hover); }
+.code-mode-rail-item[aria-selected="true"] { background: var(--selected-surface); box-shadow: inset 2px 0 0 var(--accent); }
+.code-mode-rail-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.code-mode-rail-text { display: grid; gap: 2px; min-width: 0; }
+.code-mode-rail-text strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(13px * var(--font-scale, 1)); font-weight: 550; }
+.code-mode-rail-text .ui-badge { justify-self: start; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(11.5px * var(--font-scale, 1)); }
+.code-mode-harness-icon {
+  display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px;
+  border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface); color: var(--secondary);
+}
+.code-mode-harness-icon svg { width: 16px; height: 16px; }
+.code-mode-rail-item[aria-selected="true"] .code-mode-harness-icon { color: var(--accent-deep); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.code-mode-harness-detail { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 2px 20px 6px; }
+.code-mode-harness-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--divider); }
+.code-mode-harness-head .code-mode-harness-icon { width: 36px; height: 36px; }
+.code-mode-harness-head .code-mode-harness-icon svg { width: 18px; height: 18px; }
+.code-mode-harness-title { min-width: 0; }
+.code-mode-harness-title h4 { margin: 0; color: var(--ink); font-size: calc(15px * var(--font-scale, 1)); font-weight: 600; letter-spacing: -.01em; }
+[data-settings-scope] .code-mode-harness-title p { margin: 2px 0 0; overflow-wrap: anywhere; font-size: calc(12px * var(--font-scale, 1)); line-height: 1.45; }
+.code-mode-harness-detail > .ui-notice { margin-top: 12px; }
+.code-mode-harness-detail > .setting-list > .setting-row:last-child { border-bottom: 0; }
+.code-mode-harness-usage { display: grid; gap: 10px; padding: 14px 0 8px; border-top: 1px solid var(--divider); }
+.code-mode-harness-usage h5 { margin: 0; color: var(--ink); font-size: calc(13.5px * var(--font-scale, 1)); font-weight: 500; }
+.code-mode-settings .code-mode-count { align-self: flex-end; margin-inline-start: auto; font-size: calc(11.5px * var(--font-scale, 1)); }
+.code-mode-settings .code-mode-count[data-over] { color: var(--danger); }
+.code-mode-settings textarea#code-instructions { min-height: 96px; resize: vertical; line-height: 1.5; }
+
+@container shard-panel (max-width: 640px) {
+  .code-mode-harnesses { grid-template-columns: minmax(0, 1fr); }
+  .code-mode-harness-detail { padding-inline: 14px; }
+  .code-mode-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px; border-inline-end: 0; border-bottom: 1px solid var(--divider); }
+}
+@container shard-panel (max-width: 340px) {
+  .code-mode-rail { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (max-width: 640px) {
   .code-mode-chip { max-width: 180px; }

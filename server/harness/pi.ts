@@ -1,24 +1,22 @@
-// pi adapter: `pi -p --mode json` on the ChatGPT (`openai-codex`) provider (verified against pi 0.85.1).
+// pi adapter: `pi -p --mode json` with the owner's configured providers (runs verified against pi 0.85.1; detection against 1.6.0).
 import { createHash } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { temporaryFolder } from '@geode/shard-sdk/server';
+import { mkdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { scrubEnv } from './env';
 import { capture, isObject, num, resolveBinary, str, streamJsonl } from './run';
 import { RunState, refused, settle } from './state';
-import { EFFORTS, PERMISSION_PROFILES, emptyUsage, type DetectOptions, type Detection, type HarnessAdapter, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
+import { EFFORTS, PERMISSION_PROFILES, authenticated, emptyUsage, type DetectOptions, type Detection, type HarnessAdapter, type RunError, type RunOptions, type RunResult, type RunStatus } from './types';
 
 const NAME = 'pi';
-/** ChatGPT sign-in is pi's `openai-codex` OAuth provider; every run is pinned to it (D7). */
-export const PI_PROVIDER = 'openai-codex';
 const READ_ONLY_TOOLS = 'read,grep,find,ls';
+// Headless runs skip startup network checks, project-local files and discovered extensions, skills, templates and themes.
 const DISCOVERY_ARGS = ['--offline', '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes'];
 const WRITE_TOOLS = new Set(['write', 'edit']);
 
 /** CLI arguments for one run; print mode reads the prompt from stdin. */
 export function piArgs(options: RunOptions): string[] {
-  const args = ['-p', '--mode', 'json', '--provider', PI_PROVIDER, ...DISCOVERY_ARGS];
+  const args = ['-p', '--mode', 'json', ...DISCOVERY_ARGS];
   if (options.model) args.push('--model', options.model);
   if (options.effort) args.push('--thinking', options.effort);
   if (options.resume) args.push('--session', options.resume);
@@ -26,25 +24,20 @@ export function piArgs(options: RunOptions): string[] {
   return args;
 }
 
-function validate(options: RunOptions): RunError | undefined {
+export function validatePi(options: RunOptions): RunError | undefined {
   if (options.permission && !(PERMISSION_PROFILES.pi as readonly string[]).includes(options.permission)) return { code: 'invalid_options', message: `Unknown pi permission profile: ${options.permission}` };
   if (options.effort && !(EFFORTS.pi as readonly string[]).includes(options.effort)) return { code: 'invalid_options', message: `pi thinking level must be one of ${EFFORTS.pi.join(', ')}.` };
-  // Provider prefixes would bypass the pinned ChatGPT provider.
-  if (options.model && (!/^[\w.:\-]+$/.test(options.model) || options.model.includes('/'))) return { code: 'invalid_options', message: `Invalid pi model name (no provider prefix): ${options.model}` };
+  // `provider/model` picks a provider the owner configured in pi.
+  if (options.model && !/^[\w.:\-/]+$/.test(options.model)) return { code: 'invalid_options', message: `Invalid pi model name: ${options.model}` };
   if (options.resume && !/^[\w-]+$/.test(options.resume)) return { code: 'invalid_options', message: 'Invalid pi session id.' };
   if (!options.prompt.trim()) return { code: 'invalid_options', message: 'The delegation prompt is empty.' };
 }
 
-/** Maps `pi auth check --provider openai-codex --json` to an auth mode. */
-export function piAuth(stdout: string): Detection['auth'] {
-  let value: unknown;
-  try { value = JSON.parse(stdout.trim().split('\n').at(-1) ?? ''); } catch { return { mode: 'unknown', detail: 'unreadable auth check' }; }
-  if (!isObject(value)) return { mode: 'unknown' };
-  if (value.status !== 'ready') return { mode: 'signed-out', ...(str(value.reason) ? { detail: str(value.reason) } : {}) };
-  if (value.provider !== PI_PROVIDER) return { mode: 'unknown', detail: 'unexpected auth provider' };
-  if (value.authType === 'oauth') return { mode: 'plan', detail: 'ChatGPT' };
-  if (value.authType === 'api_key') return { mode: 'api-key', detail: 'API key' };
-  return { mode: 'unknown', ...(str(value.authType) ? { detail: str(value.authType) } : {}) };
+/** Maps `pi --list-models` to an auth mode: pi lists only models whose provider has credentials (OAuth, stored or environment key). */
+export function piAuth(stdout: string, code: number | null): Detection['auth'] {
+  if (/no models available/i.test(stdout)) return { mode: 'signed-out' };
+  if (code === 0 && stdout.trim()) return { mode: 'signed-in' };
+  return { mode: 'unknown', detail: 'unreadable model list' };
 }
 
 export async function detectPi(options: DetectOptions & { cwd?: string } = {}): Promise<Detection> {
@@ -57,13 +50,12 @@ export async function detectPi(options: DetectOptions & { cwd?: string } = {}): 
     const version = await capture(path, ['--version'], { cwd: options.cwd, env, timeoutMs: 20_000, signal: options.signal });
     const parsed = /(\d+\.\d+\.\d+[\w.-]*)/.exec(`${version.stdout}\n${version.stderr}`);
     if (version.code !== 0 || !parsed) return { ...base, installed: true, path, auth: { mode: 'unknown' }, usable: false, problem: `pi --version failed${version.timedOut ? ' (timed out)' : ''}.` };
-    // --no-refresh: detection never rewrites the owner's OAuth credentials.
-    const status = await capture(path, ['auth', 'check', '--provider', PI_PROVIDER, '--json', '--no-refresh'], { cwd: options.cwd, env, timeoutMs: 20_000, signal: options.signal });
-    const auth = piAuth(status.stdout);
-    const usable = status.code === 0 && auth.mode === 'plan';
+    const listed = await capture(path, ['--list-models'], { cwd: options.cwd, env, timeoutMs: 20_000, signal: options.signal });
+    const auth = piAuth(listed.stdout, listed.code);
+    const usable = authenticated(auth.mode);
     return {
       ...base, installed: true, path, version: parsed[1], auth, usable,
-      ...(usable ? {} : { problem: auth.mode === 'api-key' ? 'pi uses an API key for the ChatGPT provider; Code Mode delegates only with ChatGPT sign-in. Run `pi` and use /login with your ChatGPT account.' : auth.mode === 'signed-out' ? 'pi is not signed in to ChatGPT. Run `pi` and use /login with your ChatGPT account.' : 'pi sign-in could not be confirmed as ChatGPT.' }),
+      ...(usable ? {} : { problem: auth.mode === 'signed-out' ? 'pi has no signed-in provider. Run `pi` and use /login.' : 'pi sign-in could not be confirmed.' }),
     };
   } catch (error) {
     return { ...base, installed: true, path, auth: { mode: 'unknown' }, usable: false, problem: `pi could not be checked: ${(error as Error).message}` };
@@ -73,61 +65,31 @@ export async function detectPi(options: DetectOptions & { cwd?: string } = {}): 
 const text = (content: unknown) => Array.isArray(content) ? content.filter(block => isObject(block) && block.type === 'text').map(block => str((block as Record<string, unknown>).text) ?? '').join('') : '';
 
 export async function runPi(options: RunOptions): Promise<RunResult> {
-  const invalid = validate(options);
+  const invalid = validatePi(options);
   if (invalid) return refused('pi', options, invalid);
   const detection = await detectPi({ binaryPath: options.binaryPath, env: options.env, signal: options.signal, cwd: options.cwd });
   if (options.signal?.aborted) return refused('pi', options, { code: 'cancelled', message: 'The delegation was stopped before it started.' });
-  if (!detection.usable || !detection.path) return refused('pi', options, { code: detection.auth.mode === 'api-key' ? 'billing_api_key' : 'harness_unavailable', message: detection.problem ?? 'pi is unavailable.' });
-  let isolated: string | undefined;
-  try {
-    // Export access only through pi's read-only auth path. Never copy a refresh token or models/settings.
-    const sourceEnv: Record<string, string> = { ...scrubEnv('pi', options.env), PI_OFFLINE: '1' };
-    const exported = await capture(detection.path, ['auth', 'check', '--provider', PI_PROVIDER, '--json', '--no-refresh', '--credentials'], { cwd: options.cwd, env: sourceEnv, signal: options.signal, timeoutMs: 20_000 });
-    if (options.signal?.aborted) return refused('pi', options, { code: 'cancelled', message: 'The delegation was stopped before it started.' });
-    let auth: unknown;
-    try { auth = JSON.parse(exported.stdout.trim()); } catch { /* Refuse below without exposing credentials. */ }
-    if (exported.code !== 0 || piAuth(exported.stdout).mode !== 'plan' || !isObject(auth) || !str(auth.credentials)) {
-      return refused('pi', options, { code: 'billing_unverified', message: 'pi could not export the current ChatGPT access token without refreshing; sign in with pi before delegating.' });
-    }
-    isolated = await temporaryFolder('geode-code-pi-auth-');
-    // This is an access-token snapshot: disable pi's refresh scheduling, and let the service reject expiry.
-    writeFileSync(join(isolated, 'auth.json'), JSON.stringify({ [PI_PROVIDER]: { type: 'oauth', access: auth.credentials, refresh: '', expires: Number.MAX_SAFE_INTEGER } }), { mode: 0o600 });
-    const env = { ...sourceEnv, PI_CODING_AGENT_DIR: isolated };
-    const check = await capture(detection.path, ['auth', 'check', '--provider', PI_PROVIDER, '--json', '--no-refresh'], { cwd: options.cwd, env, signal: options.signal, timeoutMs: 20_000 });
-    if (options.signal?.aborted) return refused('pi', options, { code: 'cancelled', message: 'The delegation was stopped before it started.' });
-    if (check.code !== 0 || piAuth(check.stdout).mode !== 'plan') return refused('pi', options, { code: 'billing_unverified', message: 'pi could not confirm ChatGPT OAuth in its isolated configuration.' });
-    // Sessions outlive the disposable credentials and stay separate from the owner's pi configuration.
-    const key = createHash('sha256').update(sourceEnv.HOME ?? sourceEnv.USERPROFILE ?? homedir()).update('\0').update(resolve(options.cwd)).digest('hex');
-    const sessionDir = join(tmpdir(), `geode-code-pi-sessions-${key}`);
-    mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
-    return await runIsolatedPi(options, detection.path, env, sessionDir);
-  } catch {
-    return refused('pi', options, { code: 'harness_unavailable', message: 'pi could not prepare its isolated ChatGPT configuration.' });
-  } finally {
-    if (isolated) rmSync(isolated, { recursive: true, force: true });
-  }
-}
-
-async function runIsolatedPi(options: RunOptions, path: string, env: Record<string, string>, sessionDir: string): Promise<RunResult> {
+  if (!detection.usable || !detection.path) return refused('pi', options, { code: 'harness_unavailable', message: detection.problem ?? 'pi is unavailable.' });
+  const env: Record<string, string> = { ...scrubEnv('pi', options.env), PI_OFFLINE: '1' };
+  // Delegation sessions live apart from the owner's interactive ones, keyed by owner home and folder.
+  const key = createHash('sha256').update(env.HOME ?? env.USERPROFILE ?? homedir()).update('\0').update(resolve(options.cwd)).digest('hex');
+  const sessionDir = join(tmpdir(), `geode-code-pi-sessions-${key}`);
+  try { mkdirSync(sessionDir, { recursive: true, mode: 0o700 }); }
+  catch { return refused('pi', options, { code: 'harness_unavailable', message: 'pi could not prepare its session folder.' }); }
   const state = new RunState('pi', options);
   if (options.resume) state.session(options.resume);
-  state.billing = `ChatGPT sign-in (${PI_PROVIDER} OAuth)`;
   const usage = emptyUsage();
   let turns = 0, cost = 0, ended = false;
   let last: { stopReason?: string; error?: string } = {};
   const calls = new Map<string, { name: string; path?: string }>();
-  const outcome = await streamJsonl(path, [...piArgs(options), '--session-dir', sessionDir], {
+  const outcome = await streamJsonl(detection.path, [...piArgs(options), '--session-dir', sessionDir], {
     cwd: options.cwd, env, stdin: options.prompt, signal: options.signal,
-    onObject(event, control) {
+    onObject(event) {
       const type = str(event.type);
       if (type === 'session' && str(event.id)) state.session(str(event.id)!);
       else if (type === 'message_end' && isObject(event.message) && event.message.role === 'assistant') {
         const message = event.message;
         ended = false;
-        if (str(message.provider) && message.provider !== PI_PROVIDER) {
-          control.halt('refused', { code: 'billing_provider', message: `pi answered through provider ${str(message.provider)}; Code Mode delegates only through ChatGPT sign-in.` });
-          return;
-        }
         const reported = isObject(message.usage) ? message.usage : {};
         usage.inputTokens += num(reported.input);
         usage.outputTokens += num(reported.output);
@@ -166,5 +128,6 @@ async function runIsolatedPi(options: RunOptions, path: string, env: Record<stri
 export const piAdapter: HarnessAdapter = {
   id: 'pi', name: NAME,
   detect: detectPi,
+  validate: validatePi,
   run: runPi,
 };
