@@ -1,0 +1,107 @@
+{
+  "description": "Scrubbed Claude Agent SDK wire-frame sequences for deterministic replay tests.",
+  "turn1": [
+    {
+      "type": "system",
+      "subtype": "init",
+      "session_id": "cl_sess_replay_01",
+      "model": "claude-sonnet-4-6"
+    },
+    {
+      "type": "stream_event",
+      "session_id": "cl_sess_replay_01",
+      "event": {
+        "type": "content_block_delta",
+        "delta": { "type": "thinking_delta", "thinking": "Checking project files..." }
+      }
+    },
+    {
+      "type": "stream_event",
+      "session_id": "cl_sess_replay_01",
+      "event": {
+        "type": "content_block_delta",
+        "delta": { "type": "text_delta", "text": "Hello from " }
+      }
+    },
+    {
+      "type": "stream_event",
+      "session_id": "cl_sess_replay_01",
+      "event": {
+        "type": "content_block_delta",
+        "delta": { "type": "text_delta", "text": "Claude!" }
+      }
+    },
+    {
+      "type": "assistant",
+      "session_id": "cl_sess_replay_01",
+      "message": {
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_edit_1",
+            "name": "Edit",
+            "input": { "file_path": "/workspace/app.ts", "old_string": "a", "new_string": "b" }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "session_id": "cl_sess_replay_01",
+      "message": {
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_edit_1",
+            "content": "Updated /workspace/app.ts",
+            "is_error": false
+          }
+        ]
+      }
+    },
+    {
+      "type": "rate_limit_event",
+      "session_id": "cl_sess_replay_01",
+      "rate_limit_info": {
+        "rateLimitType": "five_hour",
+        "status": "allowed",
+        "utilization": 0.42,
+        "resetsAt": 1767225600
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "session_id": "cl_sess_replay_01",
+      "is_error": false,
+      "total_cost_usd": 0.015,
+      "usage": {
+        "input_tokens": 1200,
+        "output_tokens": 350,
+        "cache_read_input_tokens": 400,
+        "cache_creation_input_tokens": 100
+      }
+    }
+  ],
+  "turn2Cumulative": [
+    {
+      "type": "stream_event",
+      "session_id": "cl_sess_replay_01",
+      "event": {
+        "type": "content_block_delta",
+        "delta": { "type": "text_delta", "text": "Second turn complete." }
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "session_id": "cl_sess_replay_01",
+      "is_error": false,
+      "total_cost_usd": 0.025,
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 120
+      }
+    }
+  ]
+}

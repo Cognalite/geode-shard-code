@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"{{session}}"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"id-0020","type":"agent_message","text":"I’ll update `hello.txt` with a direct file edit."}}
+{"type":"item.started","item":{"id":"id-0021","type":"file_change","changes":[{"path":"{{cwd}}/hello.txt","kind":"delete"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"id-0021","type":"file_change","changes":[{"path":"{{cwd}}/hello.txt","kind":"delete"}],"status":"completed"}}
+{"type":"item.started","item":{"id":"id-0022","type":"file_change","changes":[{"path":"{{cwd}}/hello.txt","kind":"add"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"id-0022","type":"file_change","changes":[{"path":"{{cwd}}/hello.txt","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"id-0023","type":"agent_message","text":"Updated [hello.txt]({{cwd}}/hello.txt) to contain `hello` followed by a newline."}}
+{"type":"turn.completed","usage":{"input_tokens":120117,"cached_input_tokens":100352,"cache_write_input_tokens":0,"output_tokens":207,"reasoning_output_tokens":0}}

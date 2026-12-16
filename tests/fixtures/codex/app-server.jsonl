@@ -1,0 +1,4 @@
+{"id":1,"result":{"userAgent":"geode-code-mode/0.164.0 (Ubuntu 24.4.0; x86_64)","codexHome":"/home/owner/.codex","platformFamily":"unix","platformOs":"linux"}}
+{"method":"account/updated","params":{"authMode":"chatgpt","planType":"prolite"},"emittedAtMs":1792816957443}
+{"id":2,"result":{"account":{"type":"chatgpt","email":"owner@example.com","planType":"prolite"},"requiresOpenaiAuth":true}}
+{"id":3,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","limitName":null,"normalModelSlug":null,"primary":{"usedPercent":48,"windowDurationMins":10080,"resetsAt":1793382069},"secondary":null,"credits":{"hasCredits":true,"unlimited":false,"balance":"0"},"individualLimit":null,"spendControlReached":false,"planType":"prolite","rateLimitReachedType":null},"rateLimitsByLimitId":{}}}
