@@ -24,14 +24,17 @@ function useResponder(request: PendingRequestRecord) {
 }
 
 function Shell({ request, title, label, children }: { request: PendingRequestRecord; title: ReactNode; label: string; children: ReactNode }) {
+  const geodeTitle = typeof (request.payload as { geodeTitle?: unknown }).geodeTitle === 'string'
+    ? (request.payload as { geodeTitle: string }).geodeTitle
+    : undefined;
   return <Card className="cm-card" tone="attention" title={title} aria-label={label}
-    badge={<>{request.childTitle && <Badge tone="accent">From {request.childTitle}</Badge>}<Badge tone="warning">{request.kind === 'approval' ? 'Permission' : request.kind === 'question' ? 'Question' : 'Secret'}</Badge></>}>
+    badge={<>{request.childTitle && <Badge tone="accent">From {request.childTitle}</Badge>}{!request.childTitle && geodeTitle && <Badge tone="accent">From Geode · {geodeTitle}</Badge>}<Badge tone="warning">{request.kind === 'approval' ? 'Permission' : request.kind === 'question' ? 'Question' : 'Secret'}</Badge></>}>
     {children}
   </Card>;
 }
 
 function ApprovalCard({ request }: { request: PendingRequestRecord }) {
-  const payload = request.payload as { toolName?: string; title?: string; description?: string; command?: string; filePath?: string; input?: unknown; connectorId?: string; connectorName?: string };
+  const payload = request.payload as { toolName?: string; title?: string; description?: string; command?: string; filePath?: string; input?: unknown; connectorId?: string; connectorName?: string; grantable?: boolean };
   const inputObj = payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input) ? payload.input as Record<string, unknown> : undefined;
   const command = payload.command ?? (typeof inputObj?.CommandLine === 'string' ? inputObj.CommandLine : typeof inputObj?.command === 'string' ? inputObj.command : undefined);
   const filePath = payload.filePath ?? (typeof inputObj?.Path === 'string' ? inputObj.Path : typeof inputObj?.TargetFile === 'string' ? inputObj.TargetFile : typeof inputObj?.file_path === 'string' ? inputObj.file_path : undefined);
@@ -79,9 +82,9 @@ function ApprovalCard({ request }: { request: PendingRequestRecord }) {
           <Button disabled={busy} onClick={() => decide('allow_session', 'tool')}>Allow tool for session</Button>
           <Button disabled={busy} onClick={() => decide('allow_session', 'connector')}>Allow {payload.connectorName} for session</Button>
         </>
-      ) : (
+      ) : payload.grantable !== false ? (
         <Button disabled={busy} onClick={() => decide('allow_session')}>Allow for session</Button>
-      )}
+      ) : null}
       <Button variant="primary" disabled={busy} onClick={() => decide('allow_once')}>Allow once</Button>
     </div>
   </Shell>;

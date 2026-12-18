@@ -57,6 +57,7 @@ export interface CodeEngineOptions {
   context?: Pick<ShardContext, 'ui' | 'blobs' | 'model' | 'services' | 'check'>;
   prepareMcp?: (thread: ThreadRecord, settings: CodeSettings) => Promise<McpAttachmentBundle | undefined>;
   onThreadStopped?: (threadId: string) => Promise<void>;
+  onThreadDeleted?: (threadId: string) => Promise<void>;
   onTurnSettled?: (threadId: string, turn: TurnRecord) => Promise<void>;
   onPendingRequestChanged?: (threadId: string, needsYou: boolean) => void;
   onWorktreeCandidateCleanup?: (thread: ThreadRecord) => Promise<void>;
@@ -122,6 +123,7 @@ export class CodeEngine {
 
   prepareMcp?: CodeEngineOptions['prepareMcp'];
   onThreadStopped?: CodeEngineOptions['onThreadStopped'];
+  onThreadDeleted?: CodeEngineOptions['onThreadDeleted'];
   onTurnSettled?: CodeEngineOptions['onTurnSettled'];
   onPendingRequestChanged?: CodeEngineOptions['onPendingRequestChanged'];
   onWorktreeCandidateCleanup?: CodeEngineOptions['onWorktreeCandidateCleanup'];
@@ -134,6 +136,7 @@ export class CodeEngine {
     this.idleReapMs = options.idleReapMs ?? 15 * 60_000;
     this.prepareMcp = options.prepareMcp;
     this.onThreadStopped = options.onThreadStopped;
+    this.onThreadDeleted = options.onThreadDeleted;
     this.onTurnSettled = options.onTurnSettled;
     this.onPendingRequestChanged = options.onPendingRequestChanged;
     this.onWorktreeCandidateCleanup = options.onWorktreeCandidateCleanup;
@@ -322,6 +325,10 @@ export class CodeEngine {
       pendingRequests: this.store.listThreadAndChildPendingRequests(id),
       queue: this.store.listQueue(id, false),
       delegations: this.store.listDelegations(id),
+      geodeDelegations: this.store.listGeodeDelegations(id).map(d => ({
+        ...d,
+        files: d.files.map(({ stagedPath: _hidden, ...rest }) => rest),
+      })),
     };
   }
 
@@ -472,6 +479,7 @@ export class CodeEngine {
     };
     for (const child of this.store.listChildThreads(id)) await teardown(child.id);
     await teardown(id);
+    await this.onThreadDeleted?.(id).catch(() => {});
     this.store.deleteThread(id);
     this.emit('thread.delete', { id }, id);
     this.emitStatusBadge();

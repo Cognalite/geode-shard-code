@@ -93,7 +93,8 @@ const isStructuredMcpResult = (v: unknown): v is McpStructuredResult =>
 
 const MCP_SERVER_INSTRUCTIONS = [
   'Geode Code Mode host MCP server (`geode-code`).',
-  '- Geode Gateway: call `geode_discover_tools` (search/browse/load) then `geode_call_tool` to use enabled Geode Connectors, external MCP servers, plugins, other Shards, and Geode host tools (Automations, Saved Logins/SSH, Geode Skills, Chat History, Workspace Threads).',
+  '- Geode Gateway: call `geode_discover_tools` (search/browse/load) then `geode_call_tool` to use enabled Geode Connectors, external MCP servers, plugins, other Shards, and Geode host tools (Automations, Saved Logins/SSH, Image Generation/Editing, Geode Skills, Chat History, Workspace Threads).',
+  '- Geode Chat delegation (root threads only): call `delegate_to_geode` to hand off multi-step, visual, or Geode-native tasks (Web Search, Image Generation, Browser/Computer Use, multi-connector research, or any Chat-only Geode capability) to Geode Chat Mode. Pass `chatId` from a prior call to continue the session; pass `mode: "async"` to track/stop via `task_status` / `task_cancel`.',
   '- Cross-CLI delegation (root threads only): call `orchestrator_capabilities` then `delegate_task` to run Claude Code, Codex, or Antigravity child threads; check with `task_status` or stop with `task_cancel`.',
   '- Workspace & UI bridges: `worktree_handoff` (move thread into a new managed git worktree), `request_secret` (masked owner secret input), `html_render` (inline HTML diagrams/charts/mockups).',
 ].join('\n');

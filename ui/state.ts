@@ -1,8 +1,8 @@
 import {
   EFFORTS, HARNESS_IDS, SUPPORTED_PERMISSION_MODES,
-  type BootstrapPayload, type CodeModel, type CodeSettings, type DelegationRecord, type HarnessDetection,
-  type HarnessId, type HarnessSettings, type PendingRequestRecord, type PermissionMode, type ProjectRecord,
-  type QueuedMessageRecord, type SseEnvelope, type StatusBadgeState, type ThreadDetailPayload,
+  type BootstrapPayload, type CodeModel, type CodeSettings, type DelegationRecord, type GeodeDelegationRecord,
+  type HarnessDetection, type HarnessId, type HarnessSettings, type PendingRequestRecord, type PermissionMode,
+  type ProjectRecord, type QueuedMessageRecord, type SseEnvelope, type StatusBadgeState, type ThreadDetailPayload,
   type ThreadRecord, type TimelineEventRecord, type TurnRecord,
 } from '../shared/types';
 
@@ -153,6 +153,10 @@ export function applyEnvelope(state: CodeClientState, envelope: SseEnvelope): { 
     case 'delegation.upsert': {
       const delegation = data as DelegationRecord;
       return { state: patchDetail(state, threadId ?? delegation.parentThreadId, d => ({ ...d, delegations: upsertBy(d.delegations, delegation) })) };
+    }
+    case 'geode_delegation.upsert': {
+      const delegation = data as GeodeDelegationRecord;
+      return { state: patchDetail(state, threadId ?? delegation.parentThreadId, d => ({ ...d, geodeDelegations: upsertBy(d.geodeDelegations ?? [], delegation) })) };
     }
     case 'harnesses.updated':
       if (Array.isArray(data)) return { state: { ...state, harnesses: data as HarnessDetection[], harnessesStale: false } };

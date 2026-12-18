@@ -35,6 +35,7 @@ export function buildGeodeCodeInstructions(options: {
       hasSshAgent: options.hasSshAgent,
       leadingHostGroups: ['Automations'],
       extraHostGroups: ['Workspace Threads'],
+      ...(options.isChildThread ? {} : { chatDelegateToolName: 'delegate_to_geode' }),
     }));
 
     const uiTools = ['`worktree_handoff`', '`request_secret`', '`html_render`', ...(options.harness === 'agy' ? ['`ask_user`'] : [])];

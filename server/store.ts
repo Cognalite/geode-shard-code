@@ -9,6 +9,10 @@ import {
   type CodeUsageSummary,
   type DelegationRecord,
   type DelegationStatus,
+  type GeodeDelegationFile,
+  type GeodeDelegationRecord,
+  type GeodeDelegationStatus,
+  type GeodeDelegationStep,
   type HarnessId,
   type HarnessUsageAggregate,
   type PendingRequestKind,
@@ -149,6 +153,23 @@ export class CodeStore {
         created_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS geode_delegations (
+        id TEXT PRIMARY KEY,
+        parent_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        geode_chat_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        status TEXT NOT NULL,
+        phase TEXT,
+        steps_json TEXT NOT NULL,
+        summary TEXT,
+        error TEXT,
+        files_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        finished_at INTEGER
+      );
+
       CREATE TABLE IF NOT EXISTS kv (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL,
@@ -165,6 +186,8 @@ export class CodeStore {
       CREATE INDEX IF NOT EXISTS idx_pending_requests_thread_status ON pending_requests(thread_id, status);
       CREATE INDEX IF NOT EXISTS idx_delegations_parent ON delegations(parent_thread_id);
       CREATE INDEX IF NOT EXISTS idx_delegations_child ON delegations(child_thread_id);
+      CREATE INDEX IF NOT EXISTS idx_geode_delegations_parent ON geode_delegations(parent_thread_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_geode_delegations_chat ON geode_delegations(parent_thread_id, geode_chat_id);
       CREATE INDEX IF NOT EXISTS idx_queued_messages_thread_seq ON queued_messages(thread_id, seq);
     `);
     const columns = this.db.query('PRAGMA table_info(threads)').all() as { name: string }[];
@@ -865,6 +888,81 @@ export class CodeStore {
     return updated;
   }
 
+  // ---- Geode Chat Delegations ----
+
+  private mapGeodeDelegation(row: Record<string, unknown>): GeodeDelegationRecord {
+    return {
+      id: String(row.id),
+      parentThreadId: String(row.parent_thread_id),
+      geodeChatId: String(row.geode_chat_id),
+      title: String(row.title),
+      provider: String(row.provider),
+      model: String(row.model),
+      status: String(row.status) as GeodeDelegationStatus,
+      phase: optStr(row.phase),
+      steps: safeJson<GeodeDelegationStep[]>(row.steps_json, []),
+      summary: optStr(row.summary),
+      error: optStr(row.error),
+      files: safeJson<GeodeDelegationFile[]>(row.files_json, []),
+      createdAt: Number(row.created_at),
+      finishedAt: optNum(row.finished_at),
+    };
+  }
+
+  listGeodeDelegations(parentThreadId: string): GeodeDelegationRecord[] {
+    return (this.db.query('SELECT * FROM geode_delegations WHERE parent_thread_id = ? ORDER BY created_at ASC').all(parentThreadId) as Record<string, unknown>[]).map(r => this.mapGeodeDelegation(r));
+  }
+
+  getGeodeDelegation(id: string): GeodeDelegationRecord | null {
+    const row = this.db.query('SELECT * FROM geode_delegations WHERE id = ?').get(id) as Record<string, unknown> | null;
+    return row ? this.mapGeodeDelegation(row) : null;
+  }
+
+  ownsGeodeChat(parentThreadId: string, geodeChatId: string): boolean {
+    const row = this.db.query('SELECT 1 FROM geode_delegations WHERE parent_thread_id = ? AND geode_chat_id = ? LIMIT 1').get(parentThreadId, geodeChatId);
+    return Boolean(row);
+  }
+
+  listOwnedGeodeChatIds(parentThreadId: string): string[] {
+    const rows = this.db.query('SELECT DISTINCT geode_chat_id FROM geode_delegations WHERE parent_thread_id = ?').all(parentThreadId) as Array<{ geode_chat_id: string }>;
+    return rows.map(r => r.geode_chat_id).filter(Boolean);
+  }
+
+  createGeodeDelegation(input: {
+    id?: string; parentThreadId: string; geodeChatId: string; title: string; provider: string; model: string;
+  }): GeodeDelegationRecord {
+    const now = Date.now(), id = input.id ?? `gdel_${randomUUID()}`;
+    this.db.query(
+      'INSERT INTO geode_delegations (id, parent_thread_id, geode_chat_id, title, provider, model, status, phase, steps_json, summary, error, files_json, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, \'working\', NULL, \'[]\', NULL, NULL, \'[]\', ?, NULL)',
+    ).run(id, input.parentThreadId, input.geodeChatId, input.title, input.provider, input.model, now);
+    return {
+      id, parentThreadId: input.parentThreadId, geodeChatId: input.geodeChatId, title: input.title,
+      provider: input.provider, model: input.model, status: 'working', phase: null, steps: [], summary: null, error: null, files: [], createdAt: now, finishedAt: null,
+    };
+  }
+
+  updateGeodeDelegation(id: string, patch: {
+    status?: GeodeDelegationStatus; phase?: string | null; steps?: GeodeDelegationStep[];
+    summary?: string | null; error?: string | null; files?: GeodeDelegationFile[]; finishedAt?: number | null;
+  }): GeodeDelegationRecord | null {
+    const existing = this.getGeodeDelegation(id);
+    if (!existing) return null;
+    const updated: GeodeDelegationRecord = {
+      ...existing,
+      status: patch.status ?? existing.status,
+      phase: patch.phase === undefined ? existing.phase : patch.phase,
+      steps: patch.steps === undefined ? existing.steps : patch.steps,
+      summary: patch.summary === undefined ? existing.summary : patch.summary,
+      error: patch.error === undefined ? existing.error : patch.error,
+      files: patch.files === undefined ? existing.files : patch.files,
+      finishedAt: patch.finishedAt === undefined ? existing.finishedAt : patch.finishedAt,
+    };
+    this.db.query(
+      'UPDATE geode_delegations SET status = ?, phase = ?, steps_json = ?, summary = ?, error = ?, files_json = ?, finished_at = ? WHERE id = ?',
+    ).run(updated.status, updated.phase ?? null, JSON.stringify(updated.steps), updated.summary, updated.error ?? null, JSON.stringify(updated.files), updated.finishedAt, id);
+    return updated;
+  }
+
   // ---- Aggregate Status & Startup Recovery ----
 
   statusBadge(): StatusBadgeState {
@@ -894,6 +992,8 @@ export class CodeStore {
       ).run(now).changes;
       cancelledDelegations = this.db.query(
         'UPDATE delegations SET status = \'cancelled\', summary = COALESCE(summary, \'Interrupted by restart.\'), finished_at = COALESCE(finished_at, ?) WHERE status = \'working\'',
+      ).run(now).changes + this.db.query(
+        'UPDATE geode_delegations SET status = \'cancelled\', summary = COALESCE(summary, \'Interrupted by restart.\'), finished_at = COALESCE(finished_at, ?) WHERE status IN (\'working\', \'needs_approval\')',
       ).run(now).changes;
     })();
     return { interruptedTurns, interruptedThreads, cancelledRequests, cancelledDelegations };

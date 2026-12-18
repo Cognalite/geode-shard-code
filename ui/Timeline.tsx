@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Badge, HtmlArtifactFrame, Icon, IconButton, Markdown, Notice, SettingsIcon, Spinner, TableScroll, useCopyStatus } from '@geode/ui';
-import { HARNESS_NAMES, type DelegationRecord, type PendingRequestRecord, type ThreadRecord, type TimelineEventRecord, type TurnRecord } from '../shared/types';
+import { HARNESS_NAMES, type DelegationRecord, type GeodeDelegationRecord, type PendingRequestRecord, type ThreadRecord, type TimelineEventRecord, type TurnRecord } from '../shared/types';
 import { formatDuration, formatMcpLabel } from './format';
+import GeodeDelegateCard from './GeodeDelegateCard';
 import { ChevronIcon, PaperclipIcon } from './icons';
 import type { ThreadDetail } from './state';
 import { forkThread } from './store';
@@ -316,9 +317,9 @@ function TurnFooter({ thread, turn, answerText }: { thread: ThreadRecord; turn: 
   </div>;
 }
 
-const TurnView = memo(function TurnView({ turn, events, live, requests, delegations, thread, onOpenFile, onOpenPreview, renderDelegation }: {
+const TurnView = memo(function TurnView({ turn, events, live, requests, delegations, geodeDelegations, thread, onOpenFile, onOpenPreview, renderDelegation }: {
   turn: TurnRecord | null; events: readonly TimelineEventRecord[]; live: boolean; requests: readonly PendingRequestRecord[];
-  delegations: readonly DelegationRecord[]; thread: ThreadRecord;
+  delegations: readonly DelegationRecord[]; geodeDelegations: readonly GeodeDelegationRecord[]; thread: ThreadRecord;
   onOpenFile?(path: string): void; onOpenPreview?(event: TimelineEventRecord): void;
   renderDelegation?(event: TimelineEventRecord, delegation: DelegationRecord | undefined): ReactNode;
 }) {
@@ -346,6 +347,10 @@ const TurnView = memo(function TurnView({ turn, events, live, requests, delegati
       if (event.kind === 'delegation') {
         const delegation = delegations.find(e => e.id === (event.payload as { delegationId?: string }).delegationId);
         return <div key={event.id}>{renderDelegation ? renderDelegation(event, delegation) : <DefaultDelegationCard event={event} delegation={delegation} />}</div>;
+      }
+      if (event.kind === 'geode_delegation') {
+        const gdel = geodeDelegations.find(e => e.id === (event.payload as { delegationId?: string }).delegationId);
+        return <div key={event.id}><GeodeDelegateCard parentThreadId={thread.id} event={event} delegation={gdel} /></div>;
       }
       if (event.kind === 'approval' || event.kind === 'question' || event.kind === 'secret_request') return <div key={event.id}>{requestLine(event, requests)}</div>;
       const notice = event.payload as { text?: string; level?: string };
@@ -429,8 +434,8 @@ export default function Timeline({ thread, detail, onOpenFile, onOpenPreview, re
     <div className="cm-timeline" ref={scroller} role="log" aria-live="polite" aria-relevant="additions" aria-label={`${thread.title} timeline`} onScroll={handleScroll}>
       <div className="cm-timeline-column">
         {!turns.length && !loose.length && <p className="cm-timeline-empty">No messages yet. Send one below to start.</p>}
-        {loose.length > 0 && <TurnView turn={null} events={loose} live={false} requests={detail.pendingRequests} delegations={detail.delegations} thread={thread} onOpenFile={onOpenFile} onOpenPreview={onOpenPreview} renderDelegation={renderDelegation} />}
-        {turns.map(turn => <TurnView key={turn.id} turn={turn} events={groups.get(turn.id) ?? EMPTY_EVENTS} live={turn.status === 'running'} requests={detail.pendingRequests} delegations={detail.delegations} thread={thread} onOpenFile={onOpenFile} onOpenPreview={onOpenPreview} renderDelegation={renderDelegation} />)}
+        {loose.length > 0 && <TurnView turn={null} events={loose} live={false} requests={detail.pendingRequests} delegations={detail.delegations} geodeDelegations={detail.geodeDelegations ?? []} thread={thread} onOpenFile={onOpenFile} onOpenPreview={onOpenPreview} renderDelegation={renderDelegation} />}
+        {turns.map(turn => <TurnView key={turn.id} turn={turn} events={groups.get(turn.id) ?? EMPTY_EVENTS} live={turn.status === 'running'} requests={detail.pendingRequests} delegations={detail.delegations} geodeDelegations={detail.geodeDelegations ?? []} thread={thread} onOpenFile={onOpenFile} onOpenPreview={onOpenPreview} renderDelegation={renderDelegation} />)}
       </div>
     </div>
     {showJump && <button type="button" className="cm-jump-bottom" data-streaming={streaming || undefined}

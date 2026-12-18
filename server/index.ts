@@ -27,6 +27,7 @@ export default defineShard({
     const [
       { CodeEngine },
       { DelegationCoordinator },
+      { GeodeDelegationCoordinator },
       { CodeAutomationCoordinator },
       { cleanupThreadWorktree },
       { createGitRoutes },
@@ -38,6 +39,7 @@ export default defineShard({
     ] = await Promise.all([
       import('./engine'),
       import('./delegation'),
+      import('./geode-delegation'),
       import('./automations'),
       import('./git/coordinator'),
       import('./git/routes'),
@@ -69,7 +71,13 @@ export default defineShard({
       storagePath: context.storage.path,
       context,
     });
-    const delegations = new DelegationCoordinator(engine);
+    const geodeDelegations = new GeodeDelegationCoordinator({
+      engine,
+      storagePath: context.storage.path,
+      context,
+    });
+    geodeDelegations.registerMcpTools(mcpServer);
+    const delegations = new DelegationCoordinator(engine, geodeDelegations);
     delegations.registerMcpTools(mcpServer);
     const automations = new CodeAutomationCoordinator(engine);
     automations.registerMcpTools(mcpServer, context);
@@ -82,7 +90,7 @@ export default defineShard({
     );
 
     engine.reconcileOnStartup();
-    const routeHandler = createRoutes(engine, [createGitRoutes(engine), delegations.createRoutes()]);
+    const routeHandler = createRoutes(engine, [createGitRoutes(engine), delegations.createRoutes(), geodeDelegations.createRoutes()]);
 
     runtime = {
       routeHandler,

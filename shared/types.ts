@@ -223,6 +223,7 @@ export type TimelineEventKind =
   | 'html_render'
   | 'present_table'
   | 'delegation'
+  | 'geode_delegation'
   | 'approval'
   | 'question'
   | 'secret_request'
@@ -286,6 +287,44 @@ export interface StatusBadgeState {
   unread: number;
 }
 
+export interface GeodeDelegationStep {
+  id: string;
+  kind: 'tool' | 'text';
+  name?: string;
+  summary: string;
+  status: 'running' | 'done' | 'failed';
+  at: number;
+}
+
+export interface GeodeDelegationFile {
+  id: string;
+  name: string;
+  mime?: string;
+  size?: number;
+  image?: boolean;
+  stagedPath?: string;
+  previewUrl?: string;
+}
+
+export type GeodeDelegationStatus = 'working' | 'needs_approval' | 'result_available' | 'failed' | 'cancelled';
+
+export interface GeodeDelegationRecord {
+  id: string;
+  parentThreadId: string;
+  geodeChatId: string;
+  title: string;
+  provider: string;
+  model: string;
+  status: GeodeDelegationStatus;
+  phase?: string | null;
+  steps: GeodeDelegationStep[];
+  summary: string | null;
+  error?: string | null;
+  files: GeodeDelegationFile[];
+  createdAt: number;
+  finishedAt: number | null;
+}
+
 export interface ThreadDetailPayload {
   thread: ThreadRecord;
   turns: TurnRecord[];
@@ -293,6 +332,7 @@ export interface ThreadDetailPayload {
   pendingRequests: PendingRequestRecord[];
   queue: QueuedMessageRecord[];
   delegations: DelegationRecord[];
+  geodeDelegations?: GeodeDelegationRecord[];
 }
 
 export interface BootstrapPayload {
@@ -316,6 +356,7 @@ export type SseEventType =
   | 'request.upsert'
   | 'queue.updated'
   | 'delegation.upsert'
+  | 'geode_delegation.upsert'
   | 'harnesses.updated'
   | 'settings.updated'
   | 'status.updated'

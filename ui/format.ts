@@ -103,7 +103,7 @@ export function rovingListKeyDown(event: KeyboardEvent<HTMLElement>, container: 
 const LOCAL_GEODE_HOST_TOOLS = new Set([
   'automation_list', 'automation_get', 'automation_history', 'automation_save', 'automation_control',
   'logins_list', 'login_totp', 'login_exec', 'servers_list', 'geode_skills', 'geode_chats',
-  'project_list', 'thread_list', 'thread_read',
+  'project_list', 'thread_list', 'thread_read', 'image_generate', 'image_edit', 'shard_search',
 ]);
 
 const titleCase = (value: string) => value.split(/[-_]+/).filter(Boolean).map(p => p[0]!.toUpperCase() + p.slice(1)).join(' ') || value;
@@ -112,6 +112,10 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 /** Human-readable timeline label for MCP tool calls, decoding `geode_call_tool` and `geode_discover_tools`. */
 export function formatMcpLabel(name: string, input?: Record<string, unknown>): string {
   const bare = name.replace(/^Run\s+/i, '').replace(/^mcp__[^_]+(?:-[^_]+)*__/, '').replace(/^mcp_[^_]+(?:-[^_]+)*_/, '').replace(/^geode-code[:/]/i, '');
+  if (bare === 'delegate_to_geode') {
+    const title = str(input?.title)?.trim() ?? str(input?.task)?.trim().slice(0, 60);
+    return title ? `Geode · ${title}` : 'Geode · delegate task';
+  }
   if (bare === 'geode_call_tool') {
     const target = str(input?.name);
     if (!target) return 'Connector · call tool';

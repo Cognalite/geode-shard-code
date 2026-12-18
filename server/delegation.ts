@@ -47,11 +47,16 @@ function extractChildSummary(engine: CodeEngine, childThreadId: string, turn: Tu
   return turn.error ?? `Child turn ended with status: ${turn.status}.`;
 }
 
+export interface ExternalDelegationResolver {
+  getTaskStatus(taskId: string, parentThreadId: string): Record<string, unknown> | null;
+  cancelTaskIfOwned(taskId: string, parentThreadId: string): Promise<Record<string, unknown> | null>;
+}
+
 export class DelegationCoordinator {
   private readonly activeByChild = new Map<string, ActiveDelegationState>();
   private readonly activeById = new Map<string, ActiveDelegationState>();
 
-  constructor(private readonly engine: CodeEngine) {
+  constructor(private readonly engine: CodeEngine, private readonly external?: ExternalDelegationResolver) {
     const prevStopped = engine.onThreadStopped;
     engine.onThreadStopped = async threadId => { await prevStopped?.(threadId); await this.cancelAllForParent(threadId); };
     const prevSettled = engine.onTurnSettled;
@@ -117,11 +122,15 @@ export class DelegationCoordinator {
 
     mcpServer.registerTool({
       name: 'task_status',
-      description: 'Read the live status and final summary of a delegated child task belonging to the calling parent thread.',
+      description: 'Read the live status and final summary of a delegated child task (from delegate_task or delegate_to_geode) belonging to the calling parent thread.',
       inputSchema: taskIdSchema,
       visible: ctx => ctx.depth === 0,
       handler: async (args, ctx) => {
-        const rec = this.requireOwnedDelegation(args.taskId, ctx.threadId);
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+        if (!taskId) throw new Error('taskId is required.');
+        const ext = this.external?.getTaskStatus(taskId, ctx.threadId);
+        if (ext) return ext;
+        const rec = this.requireOwnedDelegation(taskId, ctx.threadId);
         const child = this.engine.store.getThread(rec.childThreadId);
         return {
           taskId: rec.id, childThreadId: rec.childThreadId, title: rec.title, harness: rec.harness, model: rec.model,
@@ -133,11 +142,15 @@ export class DelegationCoordinator {
 
     mcpServer.registerTool({
       name: 'task_cancel',
-      description: 'Cancel a running delegated child task and stop its CLI process tree.',
+      description: 'Cancel a running delegated child task (from delegate_task or delegate_to_geode) and stop its execution.',
       inputSchema: taskIdSchema,
       visible: ctx => ctx.depth === 0,
       handler: async (args, ctx) => {
-        const rec = this.requireOwnedDelegation(args.taskId, ctx.threadId);
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+        if (!taskId) throw new Error('taskId is required.');
+        const ext = await this.external?.cancelTaskIfOwned(taskId, ctx.threadId);
+        if (ext) return ext;
+        const rec = this.requireOwnedDelegation(taskId, ctx.threadId);
         const cancelled = await this.cancelDelegation(rec.id);
         return { taskId: cancelled.id, childThreadId: cancelled.childThreadId, status: cancelled.status };
       },
