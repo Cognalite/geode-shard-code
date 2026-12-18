@@ -1,9 +1,10 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Badge, HtmlArtifactFrame, Icon, IconButton, Markdown, Notice, SettingsIcon, Spinner, TableScroll, useCopyStatus } from '@geode/ui';
 import { HARNESS_NAMES, type DelegationRecord, type GeodeDelegationRecord, type PendingRequestRecord, type ThreadRecord, type TimelineEventRecord, type TurnRecord } from '../shared/types';
 import { formatDuration, formatMcpLabel } from './format';
 import GeodeDelegateCard from './GeodeDelegateCard';
 import { ChevronIcon, PaperclipIcon } from './icons';
+import PromptRail, { railPrompts, type RailPrompt } from './PromptRail';
 import type { ThreadDetail } from './state';
 import { forkThread } from './store';
 
@@ -334,7 +335,7 @@ const TurnView = memo(function TurnView({ turn, events, live, requests, delegati
   }, [events]);
   const lastIndex = blocks.length - 1;
 
-  return <article className="cm-turn" data-live={live ? 'true' : undefined} aria-label={turn ? `Turn ${turn.seq}` : 'Thread notes'}>
+  return <article className="cm-turn" data-turn-id={turn?.id} data-live={live ? 'true' : undefined} aria-label={turn ? `Turn ${turn.seq}` : 'Thread notes'}>
     {switchEvents.map(ev => <div key={ev.id} className="cm-switch-divider" role="status"><span>{String((ev.payload as { text?: string }).text ?? 'Switched CLI')}</span></div>)}
     {turn && (turn.userText || turn.attachments.length > 0) && <UserMessage turn={turn} />}
     {blocks.map((block, index) => {
@@ -390,6 +391,8 @@ export function eventsByTurn(turns: readonly TurnRecord[], events: readonly Time
 export default function Timeline({ thread, detail, onOpenFile, onOpenPreview, renderDelegation }: TimelineProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const railNavigation = useRef(0);
+  const cancelJump = useRef<(() => void) | undefined>(undefined);
   const prevGroups = useRef<Map<string | null, TimelineEventRecord[]>>(new Map());
   const [showJump, setShowJump] = useState(false);
 
@@ -403,31 +406,140 @@ export default function Timeline({ thread, detail, onOpenFile, onOpenPreview, re
     prevGroups.current = next;
     return next;
   }, [turns, detail.events]);
+  const prompts = useMemo(() => railPrompts(turns, groups), [turns, groups]);
 
   const lastEvent = detail.events[detail.events.length - 1];
   const signature = `${thread.id}:${turns.length}:${detail.events.length}:${lastEvent?.id}:${String(lastEvent?.payload.text ?? '').length}`;
   const streaming = thread.status === 'running' || turns.some(t => t.status === 'running');
 
-  useLayoutEffect(() => { pinned.current = true; setShowJump(false); }, [thread.id]);
-  useLayoutEffect(() => { const node = scroller.current; if (node && pinned.current) node.scrollTop = node.scrollHeight; }, [signature]);
+  useLayoutEffect(() => {
+    cancelJump.current?.();
+    railNavigation.current = 0;
+    pinned.current = true;
+    setShowJump(false);
+  }, [thread.id]);
+  useEffect(() => () => cancelJump.current?.(), []);
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (node && pinned.current && !railNavigation.current) node.scrollTop = node.scrollHeight;
+  }, [signature]);
 
-  const handleScroll = () => {
+  const syncScrollState = useCallback(() => {
     const node = scroller.current;
     if (!node) return;
     const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
     pinned.current = atBottom;
     const shouldShow = !atBottom && node.scrollHeight > node.clientHeight + 96;
     setShowJump(c => (c === shouldShow ? c : shouldShow));
+  }, []);
+
+  const handleScroll = () => {
+    if (railNavigation.current) return;
+    syncScrollState();
   };
 
   const jumpToBottom = () => {
     const node = scroller.current;
     if (!node) return;
+    cancelJump.current?.();
+    railNavigation.current = 0;
     pinned.current = true;
     setShowJump(false);
     const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     node.scrollTo({ top: node.scrollHeight, behavior: reduced ? 'auto' : 'smooth' });
   };
+
+  const jumpToTurn = useCallback((prompt: RailPrompt): Promise<void> => {
+    const node = scroller.current;
+    if (!node) return Promise.resolve();
+    const locate = () => node.querySelector<HTMLElement>(`.cm-turn[data-turn-id="${CSS.escape(prompt.id)}"]`);
+    if (!locate()) return Promise.resolve();
+    cancelJump.current?.();
+    const token = ++railNavigation.current;
+    pinned.current = false;
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const target = () => {
+      const element = locate();
+      if (!element) return undefined;
+      const top = node.scrollTop + element.getBoundingClientRect().top - node.getBoundingClientRect().top - 24;
+      return Math.max(0, Math.min(top, node.scrollHeight - node.clientHeight));
+    };
+    let sent = target();
+    if (sent === undefined) {
+      railNavigation.current = 0;
+      syncScrollState();
+      return Promise.resolve();
+    }
+    return new Promise<void>(resolve => {
+      let last = node.scrollTop;
+      let lastRange = node.scrollHeight - node.clientHeight;
+      let frame = 0;
+      let timer: ReturnType<typeof setTimeout>;
+      const ac = new AbortController();
+      const passive = { passive: true, signal: ac.signal };
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        cancelAnimationFrame(frame);
+        ac.abort();
+        if (cancelJump.current === cancel) cancelJump.current = undefined;
+      };
+      const finish = () => {
+        cleanup();
+        if (railNavigation.current === token) {
+          railNavigation.current = 0;
+          syncScrollState();
+        }
+        done();
+      };
+      const cancel = () => {
+        cleanup();
+        if (railNavigation.current === token) railNavigation.current = 0;
+        done();
+      };
+      const clamped = () => {
+        const range = node.scrollHeight - node.clientHeight;
+        return range < lastRange && Math.abs(node.scrollTop - range) <= 1;
+      };
+      const movedAway = () => !clamped() && Math.abs(node.scrollTop - sent!) > Math.abs(last - sent!) + 16;
+      const onScroll = () => {
+        if (railNavigation.current !== token) return;
+        if (movedAway()) { finish(); return; }
+        last = node.scrollTop;
+        lastRange = node.scrollHeight - node.clientHeight;
+      };
+      const settle = (attempt: number) => {
+        clearTimeout(timer);
+        node.removeEventListener('scrollend', onEnd);
+        if (railNavigation.current !== token) { cleanup(); done(); return; }
+        if (movedAway()) { finish(); return; }
+        const top = target();
+        if (top !== undefined && Math.abs(node.scrollTop - top) > 2 && attempt < 4) {
+          sent = top;
+          node.scrollTop = top;
+          last = node.scrollTop;
+          lastRange = node.scrollHeight - node.clientHeight;
+          frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => settle(attempt + 1)); });
+          return;
+        }
+        finish();
+      };
+      const onEnd = () => settle(0);
+      cancelJump.current = cancel;
+      node.addEventListener('scroll', onScroll, passive);
+      node.addEventListener('wheel', finish, passive);
+      node.addEventListener('touchstart', finish, passive);
+      node.addEventListener('pointerdown', event => { if (event.target === node) finish(); }, { signal: ac.signal });
+      node.addEventListener('scrollend', onEnd, { signal: ac.signal });
+      node.scrollTo({ top: sent, behavior: reduced ? 'auto' : 'smooth' });
+      timer = setTimeout(onEnd, reduced ? 50 : 1500);
+    });
+  }, [syncScrollState]);
 
   const loose = groups.get(null) ?? EMPTY_EVENTS;
   return <div className="cm-timeline-wrap">
@@ -438,6 +550,7 @@ export default function Timeline({ thread, detail, onOpenFile, onOpenPreview, re
         {turns.map(turn => <TurnView key={turn.id} turn={turn} events={groups.get(turn.id) ?? EMPTY_EVENTS} live={turn.status === 'running'} requests={detail.pendingRequests} delegations={detail.delegations} geodeDelegations={detail.geodeDelegations ?? []} thread={thread} onOpenFile={onOpenFile} onOpenPreview={onOpenPreview} renderDelegation={renderDelegation} />)}
       </div>
     </div>
+    <PromptRail prompts={prompts} scrollerRef={scroller} onNavigate={jumpToTurn} streaming={streaming} />
     {showJump && <button type="button" className="cm-jump-bottom" data-streaming={streaming || undefined}
       aria-label={streaming ? 'Jump to new activity' : 'Jump to latest message'} title={streaming ? 'New activity' : 'Jump to latest'} onClick={jumpToBottom}><Icon name="send" /></button>}
   </div>;

@@ -127,8 +127,27 @@ button.cm-pill:hover, button.cm-pill:focus-visible { background: var(--hover); c
 .cm-main[data-empty="true"] .cm-composer .suggestion-menu { top: calc(100% + 8px); bottom: auto; max-height: min(calc(6 * 2.3em + 1.25em + 10px), 38dvh); }
 
 /* Timeline, turns, tools, diffs & cards. */
-.cm-timeline-wrap { position: relative; flex: 1 1 auto; min-height: 0; }
+.cm-timeline-wrap { position: relative; flex: 1 1 auto; min-height: 0; container: cm-timeline / inline-size; }
 .cm-timeline { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+
+/* Prompt rail: left-edge soundwave for jumping between turns (mirrors Chat Mode's PromptRail). */
+.cm-prompt-rail { position: absolute; z-index: 4; top: 24px; left: 14px; bottom: 24px; display: flex; align-items: center; pointer-events: none; }
+.cm-prompt-rail-list { display: flex; flex-direction: column; max-height: 100%; margin: 0; padding: 4px 0; overflow-y: auto; scrollbar-width: none; list-style: none; pointer-events: auto; opacity: .85; transition: opacity .18s; }
+.cm-prompt-rail-list::-webkit-scrollbar { display: none; }
+.cm-prompt-rail:hover .cm-prompt-rail-list, .cm-prompt-rail:focus-within .cm-prompt-rail-list { opacity: 1; }
+.cm-prompt-rail-list li { display: flex; justify-content: flex-start; }
+.cm-prompt-rail-tick { --swell: 0; display: flex; align-items: center; justify-content: flex-start; width: 34px; height: 10px; padding: 0 2px; border: 0; border-radius: var(--radius-control); background: transparent; cursor: pointer; }
+.cm-prompt-rail-tick:focus-visible { --swell: 1; outline-offset: 0; }
+.cm-prompt-rail-tick span { display: block; width: calc(var(--bar, 10px) + var(--swell) * 10px); height: calc(2px + var(--swell) * .75px); border-radius: 2px; background: var(--scroll-thumb); transform-origin: left center; transition: width .16s var(--cm-ease), height .16s var(--cm-ease), background-color .16s; }
+.cm-prompt-rail-tick:hover span { background: var(--muted); }
+.cm-prompt-rail-tick[aria-current='location'] span { background: var(--accent); }
+.cm-prompt-rail-tick[data-streaming] span { animation: cm-prompt-rail-pulse 1.6s ease-in-out infinite; }
+@keyframes cm-prompt-rail-pulse { 50% { opacity: .45; transform: scaleX(.8); } }
+.cm-prompt-rail-label { position: absolute; left: calc(100% + 6px); display: flex; width: max-content; max-width: min(300px, 60cqw); padding: 6px 10px; border-radius: var(--radius-control); background: var(--surface); box-shadow: 0 8px 28px var(--shadow); color: var(--ink); font-size: var(--fs-12); line-height: 1.5; transform: translateY(-50%); pointer-events: none; animation: cm-prompt-rail-label .14s var(--cm-ease); }
+.cm-prompt-rail-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes cm-prompt-rail-label { from { opacity: 0; transform: translate(-4px, -50%); } }
+@container cm-timeline (max-width: 819.98px) { .cm-prompt-rail { display: none; } }
+@media (hover: none) { .cm-prompt-rail-list { opacity: 1; } }
 .cm-jump-bottom { position: absolute; left: calc(50% - 17px); bottom: 12px; z-index: 4; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--secondary); animation: cm-fade-up .16s var(--cm-ease); transition: background-color .14s ease, color .14s ease, border-color .14s ease; }
 .cm-jump-bottom .ui-icon { transform: rotate(180deg); }
 .cm-jump-bottom[data-streaming="true"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); }
@@ -673,5 +692,6 @@ button.cm-pill:hover, button.cm-pill:focus-visible { background: var(--hover); c
 
 @media (prefers-reduced-motion: reduce) {
   .cm-model-list, .cm-settings-detail, .cm-empty-hero, .cm-turn, .cm-card, .cm-queue, .cm-chip,
-  .cm-action .ui-icon, .cm-jump-bottom, .cm-status-dot[data-tone="running"] { animation: none; }
+  .cm-action .ui-icon, .cm-jump-bottom, .cm-status-dot[data-tone="running"], .cm-prompt-rail-label { animation: none; }
+  .cm-prompt-rail-tick[data-streaming] span { animation: none; opacity: .7; }
 }

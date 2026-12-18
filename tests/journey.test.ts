@@ -185,6 +185,93 @@ describe('Code Mode v2 full journey (Stage 09)', () => {
       expect(await page.getByTestId('turn-copy').count()).toBeGreaterThanOrEqual(1);
       expect(await page.getByTestId('turn-fork').count()).toBeGreaterThanOrEqual(1);
 
+      // 1b. Left-edge PromptRail: hidden for a single turn, appears on multi-turn overflow, swells on hover, jumps by click & keyboard, hides on narrow panes
+      expect(await page.getByTestId('cm-prompt-rail-tick').count()).toBe(0);
+      const sendFollowup = async (text: string, expectedDoneCount: number) => {
+        const box = page.locator('.cm-composer textarea').first();
+        await box.fill(text);
+        await page.locator('.cm-composer .cm-send').first().click();
+        await page.waitForFunction(
+          expected => document.querySelectorAll('.cm-turn').length >= expected && document.querySelectorAll('.cm-turn[data-live="true"]').length === 0,
+          expectedDoneCount,
+          { timeout: 15_000 },
+        );
+      };
+      await sendFollowup('Second turn: check prompt rail preview text\n' + 'More details about the migration.\n'.repeat(10), 2);
+      await sendFollowup('Third turn: verify hover swell and active tracking\n' + 'Additional context lines.\n'.repeat(12), 3);
+      await sendFollowup('Fourth turn: confirm rail jump back to top and bottom\n' + 'Final verification notes.\n'.repeat(10), 4);
+
+      const railTicks = page.getByTestId('cm-prompt-rail-tick');
+      await railTicks.nth(3).waitFor({ state: 'visible', timeout: 10_000 });
+      expect(await railTicks.count()).toBe(4);
+      expect(await railTicks.nth(1).getAttribute('aria-label')).toContain('Prompt 2: Second turn: check prompt rail preview text');
+      await page.waitForFunction(() => {
+        const ticks = document.querySelectorAll<HTMLElement>('.cm-prompt-rail-tick');
+        return ticks[3]?.getAttribute('aria-current') === 'location';
+      }, undefined, { timeout: 5_000 });
+
+      // Rail stays clear of the centered timeline column's inner content
+      const railBox = await page.locator('.cm-prompt-rail-list').boundingBox();
+      const colInnerLeft = await page.locator('.cm-timeline-column').evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        const padLeft = parseFloat(getComputedStyle(el).paddingLeft) || 0;
+        return rect.x + padLeft;
+      });
+      expect(railBox!.x + railBox!.width).toBeLessThanOrEqual(colInnerLeft);
+
+      // Hover swells the hovered bar most and its neighbors less under normal motion, and only the hovered bar under reduced motion
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await railTicks.nth(1).hover();
+      const railLabel = page.locator('.cm-prompt-rail-label');
+      await railLabel.waitFor({ state: 'visible', timeout: 5_000 });
+      expect(await railLabel.textContent()).toContain('Second turn: check prompt rail preview text');
+      await page.waitForFunction(() => {
+        const ticks = [...document.querySelectorAll<HTMLElement>('.cm-prompt-rail-tick')];
+        return (Number(getComputedStyle(ticks[1]!).getPropertyValue('--swell')) || 0) > 0.9;
+      }, undefined, { timeout: 5_000 });
+      const swells = await page.locator('.cm-prompt-rail-tick').evaluateAll(els => els.map(el => Number(getComputedStyle(el).getPropertyValue('--swell')) || 0));
+      expect(swells[0]!).toBeGreaterThan(0.1);
+      expect(swells[0]!).toBeLessThan(swells[1]!);
+      expect(swells[2]!).toBeGreaterThan(0.1);
+      expect(swells[2]!).toBeLessThan(swells[1]!);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await railTicks.nth(0).hover();
+      await railTicks.nth(1).hover();
+      await page.waitForFunction(() => {
+        const values = [...document.querySelectorAll<HTMLElement>('.cm-prompt-rail-tick')].map(el => Number(getComputedStyle(el).getPropertyValue('--swell')) || 0);
+        return (values[1] ?? 0) > 0.9 && values[0] === 0 && values[2] === 0;
+      }, undefined, { timeout: 5_000 });
+
+      // Clicking the first bar scrolls to the first turn and marks it active
+      await railTicks.nth(0).click();
+      await page.waitForFunction(() => {
+        const scroller = document.querySelector<HTMLElement>('.cm-timeline');
+        const first = document.querySelector<HTMLElement>('.cm-turn[data-turn-id]');
+        const tick = document.querySelector<HTMLElement>('.cm-prompt-rail-tick');
+        if (!scroller || !first || !tick) return false;
+        const delta = Math.abs(first.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 24);
+        return tick.getAttribute('aria-current') === 'location' && delta < 40;
+      }, undefined, { timeout: 10_000 });
+      await page.locator('.cm-jump-bottom').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // Keyboard End + Enter jumps back to the latest turn
+      await railTicks.nth(0).focus();
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => {
+        const ticks = document.querySelectorAll<HTMLElement>('.cm-prompt-rail-tick');
+        return ticks[3]?.getAttribute('aria-current') === 'location';
+      }, undefined, { timeout: 10_000 });
+
+      // Narrow container hides the rail cleanly
+      await page.setViewportSize({ width: 960, height: 900 });
+      await page.waitForFunction(() => {
+        const rail = document.querySelector<HTMLElement>('.cm-prompt-rail');
+        return !!rail && getComputedStyle(rail).display === 'none';
+      }, undefined, { timeout: 5_000 });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await railTicks.nth(3).waitFor({ state: 'visible', timeout: 5_000 });
+
       // 2. Git tab & WorkspacePanel (`Git · Preview · Files · Terminal`), Unified/Split diff, Stage & Commit
       writeFileSync(join(repoDir, 'README.md'), '# Demo App\nInitial line\nUpdated by journey\n', 'utf8');
       writeFileSync(join(repoDir, 'notes.txt'), 'new untracked note\n', 'utf8');

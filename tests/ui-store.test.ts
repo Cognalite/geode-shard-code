@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type {
   BootstrapPayload, CodeSettings, DelegationRecord, HarnessDetection, PendingRequestRecord, QueuedMessageRecord, SseEnvelope, ThreadRecord, TimelineEventRecord, TurnRecord,
 } from '../shared/types';
+import { barLengths, promptPreview, railPrompts, turnExchangeSize } from '../ui/prompt-rail';
 import {
   allHarnessModels, applyBootstrap, applyDetail, applyEnvelope, badgeLabel, computeStatusBadge, editQueuedLocally, effortsFor, initialState,
   modelFor, modelLabel, moveQueued, pickerModels, readSidebarCollapse, readWorkspacePref, readWorkspaceWidth, reconcileEffort,
@@ -353,5 +354,45 @@ describe('sidebar persistence and collapsed-project indicators', () => {
     map.set(`${WORKSPACE_STORAGE_PREFIX}width`, 'not-a-number');
     expect(readWorkspaceWidth(520, 320, 1200, fakeStorage)).toBe(520);
     expect(readWorkspaceWidth(520, 320, 1200, null)).toBe(520);
+  });
+});
+
+describe('prompt rail helpers', () => {
+  test('promptPreview strips quotes/markdown, collapses whitespace, truncates at 120 chars, and falls back to attachments', () => {
+    expect(promptPreview('> quoted context\nFix **auth** in [login.ts](file:///login.ts) using `token`')).toBe('Fix auth in login.ts using token');
+    expect(promptPreview('> only quoted line')).toBe('only quoted line');
+    const long = 'a'.repeat(130);
+    expect(promptPreview(long)).toBe(`${'a'.repeat(119)}…`);
+    expect(promptPreview('   ', [{ name: 'diff.patch' }, { name: 'trace.log' }])).toBe('diff.patch, trace.log');
+    expect(promptPreview('')).toBe('');
+  });
+
+  test('barLengths log-scales sizes to 4..18px and centers equal sizes', () => {
+    expect(barLengths([])).toEqual([]);
+    expect(barLengths([100, 100, 100])).toEqual([11, 11, 11]);
+    const lengths = barLengths([10, 200, 5000]);
+    expect(lengths[0]).toBeCloseTo(4, 5);
+    expect(lengths[2]).toBeCloseTo(18, 5);
+    expect(lengths[1]!).toBeGreaterThan(lengths[0]!);
+    expect(lengths[1]!).toBeLessThan(lengths[2]!);
+  });
+
+  test('railPrompts derives previews, fallback labels, and exchange sizes from turns and events', () => {
+    const t1 = turn('u1', 1, { userText: 'Short question', status: 'completed' });
+    const t2 = turn('u2', 2, { userText: '', attachments: [], status: 'completed' });
+    const groups = new Map<string | null, TimelineEventRecord[]>([
+      ['u1', [event('e1', 1, 'text', { text: 'Short reply.' })]],
+      ['u2', [
+        { ...event('e2', 2, 'tool_call', { name: 'bash', title: 'bun test' }), turnId: 'u2' },
+        { ...event('e3', 3, 'file_diff', { path: 'a.ts', diff: '+line\n'.repeat(100) }), turnId: 'u2' },
+        { ...event('e4', 4, 'text', { text: 'Long detailed explanation '.repeat(40) }), turnId: 'u2' },
+      ]],
+    ]);
+    expect(turnExchangeSize(t2, groups.get('u2')!)).toBeGreaterThan(turnExchangeSize(t1, groups.get('u1')!));
+    const prompts = railPrompts([t1, t2], groups);
+    expect(prompts).toEqual([
+      { id: 'u1', seq: 1, label: 'Short question', size: turnExchangeSize(t1, groups.get('u1')!) },
+      { id: 'u2', seq: 2, label: 'Empty prompt', size: turnExchangeSize(t2, groups.get('u2')!) },
+    ]);
   });
 });
